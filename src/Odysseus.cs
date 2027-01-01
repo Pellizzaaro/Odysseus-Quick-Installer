@@ -17,7 +17,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 
 [assembly: AssemblyTitle("Odysseus Quick Installer")]
-[assembly: AssemblyVersion("0.1.13.0")]
+[assembly: AssemblyVersion("0.1.21.0")]
 [assembly: AssemblyProduct("Odysseus Quick Installer (unofficial)")]
 
 public static partial class Tray
@@ -431,6 +431,28 @@ public static partial class Tray
         int v; return all.TryGetValue(key, out v) ? v : fallback;
     }
 
+    static bool finishShown, openAfter = true;
+
+    // Setup ends in one window. Already had Odysseus: show that last page on its own.
+    static int Prepare()
+    {
+        string found = Locate(true);
+        if (found == null) return 1;
+        if (!finishShown)
+        {
+            docker = found.StartsWith("docker|");
+            repo = found.Substring(found.IndexOf('|') + 1);
+            ResolveUrl();
+            using (var window = new SetupWizard(repo, Url))
+            {
+                window.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+                window.ShowDialog();
+                openAfter = window.OpenNow;
+            }
+        }
+        return openAfter ? 0 : 2; // setup reads this to decide whether to open the app
+    }
+
     static bool RunSetup()
     {
         string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "odysseus");
@@ -438,6 +460,7 @@ public static partial class Tray
         {
             wizard.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             wizard.ShowDialog();
+            if (wizard.Succeeded) { finishShown = true; openAfter = wizard.OpenNow; }
             return wizard.Succeeded;
         }
     }
@@ -1633,7 +1656,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
     }
 
     // ---------- installer and uninstaller ----------
-    const string Version = "0.1.13";
+    const string Version = "0.1.21";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\OdysseusTray";
 
     static string LinkPath(Environment.SpecialFolder folder, string name)
@@ -1714,15 +1737,15 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
             form.Controls.Add(c);
         };
-        var title = new Label { Text = "Odysseus Quick Installer", Font = UiFont(17f, FontStyle.Bold) };
-        put(title, 24, 16, 380, 36);
-        var about = new Label { Text = "Control Odysseus from an icon next to the clock and watch your PC from a desktop panel. Keeps your chats and models as they are.", ForeColor = Dim };
-        put(about, 24, 58, 372, 44);
-        string[] names = { "Put a shortcut on the desktop", "Add it to the Start menu", "Open it when Windows starts", "Show the panel on the desktop" };
+        var title = new SmoothLabel { Text = "Odysseus Quick Installer", Font = UiFont(18f, FontStyle.Bold), UseCompatibleTextRendering = true };
+        put(title, 24, 14, 384, 42);
+        var about = new Label { Text = "Control Odysseus from an icon next to the clock and watch your PC from a desktop widget. Keeps your chats and models as they are.", ForeColor = Dim };
+        put(about, 24, 60, 380, 48);
+        string[] names = { "Put a shortcut on the desktop", "Add it to the Start menu", "Open it when Windows starts", "Show the widget on the desktop" };
         boxes = new CheckBox[names.Length];
         for (int i = 0; i < names.Length; i++)
         {
-            boxes[i] = new CheckBox { Text = names[i], Checked = i != 2 };
+            boxes[i] = new DarkCheck { Text = names[i], Checked = i != 2 };
             put(boxes[i], 26, 112 + i * 30, 370, 26);
         }
         var install = new RoundButton { Text = "Install", DialogResult = DialogResult.OK, BackColor = Accent, ForeColor = Back };
@@ -1784,7 +1807,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             k.SetValue("NoModify", 1, RegistryValueKind.DWord);
             k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
         }
-        Process.Start(target);
+        if (openAfter) Process.Start(target);
     }
 
     static void Uninstall(string target)
@@ -1903,7 +1926,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         if (args.Length > 0 && args[0] == "--uninstall") { Uninstall(target); return; }
         if (args.Length > 0 && args[0] == "--maintain") { Maintain(target); return; }
         // Run by setup before it adds anything: Odysseus comes first.
-        if (args.Length > 0 && args[0] == "--prepare") Environment.Exit(Locate(true) == null ? 1 : 0);
+        if (args.Length > 0 && args[0] == "--prepare") Environment.Exit(Prepare());
         if (!string.Equals(Application.ExecutablePath, target, StringComparison.OrdinalIgnoreCase)) { InstallApp(target); return; }
 
         bool first;

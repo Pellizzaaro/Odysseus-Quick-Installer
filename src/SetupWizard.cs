@@ -125,21 +125,28 @@ public static partial class Tray
         readonly string home;
         readonly float k;
         readonly int[] state = new int[StepNames.Length]; // 0 waiting, 1 running, 2 done, 3 failed
-        readonly Panel rail, review, progress, finished;
-        readonly TextBox token, details;
+        readonly Panel rail, review, progress, finished, donate;
+        readonly TextBox details;
         readonly CheckBox browser;
-        readonly Label heading, activity, elapsed, tokenHelp;
+        readonly Label heading, activity, elapsed;
         readonly Stopwatch clock = new Stopwatch();
         readonly RoundBar bar;
-        readonly RoundButton install, stop, showDetails, close, retry;
+        readonly RoundButton install, stop, showDetails, close, retry, next;
         readonly StringBuilder log = new StringBuilder();
         readonly System.Windows.Forms.Timer pulse = new System.Windows.Forms.Timer { Interval = 60 };
         volatile bool cancelled, running;
         volatile Process current;
+        volatile string latest; // newest output line not yet shown
         int tick;
         public bool Succeeded { get; private set; }
+        public bool OpenNow { get { return openNow.Checked; } }
+        Switch openNow;
 
-        public SetupWizard(string home)
+        // Shows only the last page, for a PC that already had Odysseus.
+        public SetupWizard(string home, string url) : this(home, url, true) { }
+        public SetupWizard(string home) : this(home, "http://127.0.0.1:7000", false) { }
+
+        SetupWizard(string home, string url, bool alreadyThere)
         {
             this.home = home;
             using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
@@ -152,17 +159,17 @@ public static partial class Tray
             AutoScaleMode = AutoScaleMode.None;
             ClientSize = new Size(Px(780), Px(540));
 
-            rail = new Panel { BackColor = Color.FromArgb(24, 26, 32) };
+            rail = new SmoothPanel { BackColor = Color.FromArgb(24, 26, 32) };
             Place(this, rail, 0, 0, 220, 540);
             rail.Paint += PaintRail;
 
-            review = new Panel(); progress = new Panel { Visible = false }; finished = new Panel { Visible = false };
+            review = new SmoothPanel(); progress = new SmoothPanel { Visible = false }; finished = new SmoothPanel { Visible = false };
             foreach (var page in new Panel[] { review, progress, finished }) Place(this, page, 220, 0, 560, 540);
 
             // Review page
             Title(review, "Review and install", 28);
             Note(review, "Setup adds what is missing and keeps what you have.", 32, 72, 500, 24);
-            var list = new Panel();
+            var list = new SmoothPanel();
             Place(review, list, 32, 102, 496, 172);
             bool[] have = { FindGit() != null, FindPython() != null, File.Exists(Path.Combine(home, "launch-windows.ps1")), false };
             bool packages = File.Exists(VenvPython());
@@ -178,7 +185,7 @@ public static partial class Tray
                     for (int i = 0; i < 4; i++)
                     {
                         int y = Px(8 + i * 40);
-                        TextRenderer.DrawText(g, StepNames[i], name, new Point(Px(16), y), Fore, TextFormatFlags.NoPrefix);
+                        DrawText(g, StepNames[i], name, Fore, new Rectangle(Px(13), y, Px(350), Px(20)), ContentAlignment.TopLeft);
                         TextRenderer.DrawText(g, what[i], small, new Rectangle(Px(16), y + Px(18), Px(380), Px(18)), Dim,
                             TextFormatFlags.NoPrefix | TextFormatFlags.PathEllipsis);
                         TextRenderer.DrawText(g, have[i] ? "You have it" : i == 3 && packages ? "Will check" : "Will install", small, new Rectangle(Px(370), y + Px(8), Px(110), Px(20)),
@@ -189,29 +196,6 @@ public static partial class Tray
             browser = new Switch { Text = "Let the agent open web pages (adds about 200 MB)", Checked = true };
             Place(review, browser, 32, 288, 496, 28);
 
-            bool saved = HasToken(Path.Combine(home, ".env"));
-            Label("Hugging Face token (optional)", review, 32, 332, 300, 22);
-            var how = new LinkLabel { Text = "How do I get one?", LinkColor = Accent, ActiveLinkColor = Fore, AutoSize = true,
-                LinkBehavior = LinkBehavior.HoverUnderline, Visible = !saved };
-            Place(review, how, 398, 332, 130, 22);
-            var field = new Panel { BackColor = Hover };
-            Place(review, field, 32, 358, 496, 36);
-            field.BackColor = Back;
-            field.Paint += delegate(object o, PaintEventArgs e)
-            {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                using (var path = Round(new RectangleF(0, 0, field.Width - 1, field.Height - 1), 8 * k))
-                using (var brush = new SolidBrush(Hover)) e.Graphics.FillPath(brush, path);
-            };
-            token = new TextBox { BorderStyle = BorderStyle.None, BackColor = Hover, ForeColor = Fore, UseSystemPasswordChar = true, Enabled = !saved };
-            Place(field, token, 12, 8, 472, 22);
-            tokenHelp = Note(review, saved ? "You already saved a token." : "Leave it empty to skip. It stays on this PC and goes only to Hugging Face.", 32, 400, 496, 44);
-            how.LinkClicked += delegate
-            {
-                tokenHelp.Text = "Sign in, press Create new token, choose Read, then paste it here.\nIt starts with hf_. Treat it like a password.";
-                Open("https://huggingface.co/settings/tokens");
-            };
-
             Note(review, "Pressing Install accepts the licence terms of the programs listed.", 32, 444, 496, 22);
             install = Button(review, "Install", true, 408, 478, 120);
             var later = Button(review, "Cancel", false, 292, 478, 104);
@@ -220,12 +204,14 @@ public static partial class Tray
             AcceptButton = install;
 
             // Progress page
-            heading = Title(progress, "Installing", 120);
+            heading = Title(progress, "Installing", 100);
             bar = new RoundBar();
-            Place(progress, bar, 34, 176, 492, 10);
-            activity = Note(progress, "", 32, 198, 496, 44);
+            Place(progress, bar, 34, 162, 492, 10);
+            activity = Note(progress, "", 32, 188, 496, 44);
+            activity.ForeColor = Fore;
             activity.UseMnemonic = false;
-            elapsed = Note(progress, "", 32, 248, 300, 22);
+            elapsed = Note(progress, "", 32, 238, 300, 20);
+            elapsed.Font = UiFont(9f);
             details = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None,
                 BackColor = Color.FromArgb(20, 21, 26), ForeColor = Dim, Font = new Font("Consolas", 9f), Visible = false, MaxLength = 0 };
             Place(progress, details, 32, 276, 496, 186);
@@ -256,24 +242,65 @@ public static partial class Tray
             stop = Button(progress, "Cancel", false, 424, 478, 104);
             retry = Button(progress, "Try again", true, 290, 478, 120);
             retry.Visible = false;
+            next = Button(progress, "Continue", true, 408, 478, 120);
+            next.Visible = false;
+            next.Click += delegate { progress.Visible = false; finished.Visible = true; AcceptButton = close; close.Focus(); };
             showDetails.Click += delegate
             {
                 details.Visible = !details.Visible;
+                donate.Visible = !details.Visible && !retry.Visible;
                 showDetails.Text = details.Visible ? "Hide details" : "Show details";
                 if (details.Visible) { details.SelectionStart = details.TextLength; details.ScrollToCaret(); }
             };
             stop.Click += delegate { Close(); };
             retry.Click += delegate { Begin(); };
 
-            // Done page
-            Title(finished, "Odysseus is installed", 120);
-            Note(finished, "Next:\n\n1.  Right-click the tray icon beside the clock, start the server and\n     open Odysseus.\n2.  Create your account.\n3.  Under Settings, Agent Tools, Agent, turn off\n     \"Run commands without a sandbox\".\n4.  Right-click the tray icon again to download the Ajax model.", 32, 180, 496, 220);
+            // Done page: everything needed afterwards, in the window already in front.
+            Title(finished, alreadyThere ? "Odysseus is ready" : "Odysseus is installed", 36);
+            Heading(finished, "Open this address in your browser", 98);
+            var box = new SmoothPanel();
+            Place(finished, box, 32, 130, 372, 40);
+            box.Paint += delegate(object o, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var path = Round(new RectangleF(0, 0, box.Width - 1, box.Height - 1), 8 * k))
+                using (var brush = new SolidBrush(Hover)) e.Graphics.FillPath(brush, path);
+            };
+            var link = new TextBox { Text = url, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Hover, ForeColor = Fore,
+                Font = new Font("Consolas", 11f), TabStop = false };
+            Place(box, link, 14, 11, 350, 22);
+            var copyAddress = Button(finished, "Copy", false, 416, 130, 112);
+            copyAddress.Click += delegate
+            {
+                try { Clipboard.SetText(url); copyAddress.Text = "Copied"; }
+                catch (ExternalException) { copyAddress.Text = "Try again"; }
+            };
+            var wait = Note(finished, "Odysseus takes a few moments to start. If the page does not load, wait and reload it.", 32, 380, 496, 40);
+            wait.Font = UiFont(9.5f);
+            wait.ForeColor = Accent;
+            Heading(finished, "Next", 226);
+            var steps = Note(finished, "1.  Create your account, or sign in.\n2.  Under Settings, Agent Tools, Agent, turn off\n     \"Run commands without a sandbox\".\n3.  Right-click the tray icon to download the Ajax model.", 32, 258, 496, 96);
+            steps.ForeColor = Fore;
+            Note(finished, "Look for the gauge icon next to the clock. If you do not see it, click the small ^ arrow there.", 32, 178, 496, 40).Font = UiFont(9.5f);
+            openNow = new Switch { Text = "Open it now", Checked = true };
+            Place(finished, openNow, 32, 424, 300, 28);
             close = Button(finished, "Finish", true, 408, 478, 120);
             close.Click += delegate { DialogResult = DialogResult.OK; Close(); };
 
+            if (alreadyThere)
+            {
+                for (int i = 0; i < state.Length; i++) state[i] = 2;
+                review.Visible = false; finished.Visible = true;
+                AcceptButton = close;
+            }
+
             pulse.Tick += delegate
             {
-                tick++; rail.Invalidate();
+                tick++;
+                int at = Array.IndexOf(state, 1);
+                if (at >= 0) rail.Invalidate(new Rectangle(Px(20), Px(108 + at * 46), Px(30), Px(30)));
+                string line = latest;
+                if (line != null) { latest = null; if (tick % 2 == 0) activity.Text = line; else latest = line; }
                 elapsed.Text = string.Format("Running for {0}:{1:00}", (int)clock.Elapsed.TotalMinutes, clock.Elapsed.Seconds);
             };
             FormClosing += delegate(object o, FormClosingEventArgs e)
@@ -286,7 +313,11 @@ public static partial class Tray
                 }
                 if (Succeeded) DialogResult = DialogResult.OK;
             };
-            Shown += delegate { int dark = 1; DwmSetWindowAttribute(Handle, 20, ref dark, 4); };
+            Shown += delegate
+            {
+                int dark = 1; DwmSetWindowAttribute(Handle, 20, ref dark, 4);
+                TopMost = true; TopMost = false; Activate(); // in front of setup's own window
+            };
         }
 
         // ----- layout helpers -----
@@ -298,15 +329,30 @@ public static partial class Tray
         }
         Label Label(string text, Control parent, int x, int y, int w, int h)
         {
-            var label = new Label { Text = text, UseMnemonic = false };
+            var label = new SmoothLabel { Text = text, UseMnemonic = false };
             Place(parent, label, x, y, w, h);
             return label;
         }
+        LinkLabel Link(Control parent, string text, int x, int y)
+        {
+            var link = new LinkLabel { Text = text, AutoSize = true, Font = UiFont(9f), LinkColor = Fore, ActiveLinkColor = Accent, VisitedLinkColor = Fore,
+                LinkBehavior = LinkBehavior.HoverUnderline };
+            Place(parent, link, x, y, 130, 20);
+            return link;
+        }
         Label Title(Control parent, string text, int y)
         {
-            var label = Label(text, parent, 28, y, 510, 40);
-            label.Font = UiFont(19f, FontStyle.Bold);
+            var label = Label(text, parent, 28, y, 520, 46);
+            label.Font = UiFont(21f, FontStyle.Bold);
+            label.UseCompatibleTextRendering = true;
             return label;
+        }
+        void Heading(Control parent, string text, int y)
+        {
+            var label = Note(parent, text, 28, y, 500, 28);
+            label.Font = UiFont(13f, FontStyle.Bold);
+            label.ForeColor = Fore;
+            label.UseCompatibleTextRendering = true;
         }
         Label Note(Control parent, string text, int x, int y, int w, int h)
         {
@@ -329,8 +375,9 @@ public static partial class Tray
             using (var brand = UiFont(15f, FontStyle.Bold))
             using (var small = UiFont(9f))
             using (var step = UiFont(10.5f))
+            using (var now = UiFont(10.5f, FontStyle.Bold))
             {
-                TextRenderer.DrawText(g, "Odysseus", brand, new Point(Px(22), Px(28)), Fore);
+                DrawText(g, "Odysseus", brand, Fore, new Rectangle(Px(19), Px(26), Px(190), Px(32)), ContentAlignment.TopLeft);
                 TextRenderer.DrawText(g, "Quick Installer", small, new Point(Px(23), Px(56)), Dim);
                 for (int i = 0; i < StepNames.Length; i++)
                 {
@@ -356,7 +403,8 @@ public static partial class Tray
                                 g.DrawLine(cross, dot.Right - 7 * k, dot.Y + 7 * k, dot.X + 7 * k, dot.Bottom - 7 * k);
                             }
                     }
-                    TextRenderer.DrawText(g, StepNames[i], step, new Point(Px(56), Px(112 + i * 46)), state[i] == 0 ? Dim : Fore);
+                    DrawText(g, StepNames[i], state[i] == 1 || state[i] == 3 ? now : step, state[i] == 0 ? Dim : Fore,
+                        new Rectangle(Px(state[i] == 1 || state[i] == 3 ? 53 : 56), Px(113 + i * 46), Px(160), Px(22)), ContentAlignment.TopLeft);
                 }
             }
         }
@@ -366,14 +414,6 @@ public static partial class Tray
         // ----- running the steps -----
         void Begin()
         {
-            string key = token.Text.Trim();
-            if (key != "" && !Regex.IsMatch(key, "^hf_[A-Za-z0-9]+$"))
-            {
-                tokenHelp.Text = "That is not a token. A token starts with hf_ and has no spaces.\nClear the box to skip.";
-                tokenHelp.ForeColor = Accent;
-                token.Focus();
-                return;
-            }
             bool rebuild = false;
             string venv = VenvPython();
             if (File.Exists(venv) && Ask(venv, "-c \"import sys; print('%d.%d' % sys.version_info[:2])\"") != "3.12")
@@ -383,17 +423,18 @@ public static partial class Tray
                 rebuild = true;
             }
             review.Visible = false; progress.Visible = true; finished.Visible = false;
-            retry.Visible = false; stop.Text = "Cancel"; bar.Visible = true;
+            retry.Visible = false; next.Visible = false; stop.Visible = true; stop.Text = "Cancel"; bar.Visible = true;
+            donate.Visible = !details.Visible;
             AcceptButton = null;
             for (int i = 0; i < state.Length; i++) state[i] = 0;
             cancelled = false; running = true;
             pulse.Start(); clock.Restart(); elapsed.Visible = true;
             bool web = browser.Checked;
-            var worker = new Thread(delegate() { Work(key, web, rebuild); }) { IsBackground = true };
+            var worker = new Thread(delegate() { Work(web, rebuild); }) { IsBackground = true };
             worker.Start();
         }
 
-        void Work(string key, bool web, bool rebuild)
+        void Work(bool web, bool rebuild)
         {
             int step = 0;
             try
@@ -437,7 +478,6 @@ public static partial class Tray
                 Start(step = 4);
                 string env = Path.Combine(home, ".env"), example = Path.Combine(home, ".env.example");
                 if (!File.Exists(env) && File.Exists(example)) File.Copy(example, env);
-                if (key != "" && !HasToken(env)) File.AppendAllText(env, "\r\nHF_TOKEN=" + key + "\r\n");
                 string marker = Path.Combine(home, "tray-nobrowser");
                 if (web) File.Delete(marker); else File.WriteAllText(marker, "");
                 File.WriteAllText(Path.Combine(home, "tray-installed"), "ok");
@@ -445,9 +485,13 @@ public static partial class Tray
 
                 Ui(delegate
                 {
+                    // Stays here until Continue is pressed.
                     running = false; pulse.Stop(); rail.Invalidate(); Succeeded = true;
-                    progress.Visible = false; finished.Visible = true;
-                    AcceptButton = close; close.Focus();
+                    latest = null;
+                    heading.Text = "Installation finished";
+                    activity.Text = "Press Continue when you are ready.";
+                    elapsed.Visible = false;
+                    stop.Visible = false; next.Visible = true;
                 });
             }
             catch (Exception ex)
@@ -457,10 +501,11 @@ public static partial class Tray
                 int at = step;
                 Ui(delegate
                 {
+                    latest = null;
                     running = false; pulse.Stop(); state[at] = 3; rail.Invalidate();
                     heading.Text = "Setup stopped";
                     activity.Text = ex.Message;
-                    bar.Visible = false; elapsed.Visible = false; retry.Visible = true; stop.Text = "Close";
+                    bar.Visible = false; elapsed.Visible = false; donate.Visible = false; retry.Visible = true; stop.Text = "Close";
                 });
             }
             finally
@@ -480,7 +525,7 @@ public static partial class Tray
             Add("== " + StepText[step]);
             Ui(delegate
             {
-                state[step] = 1; rail.Invalidate();
+                state[step] = 1; rail.Invalidate(); latest = null;
                 heading.Text = StepText[step];
                 activity.Text = "";
                 bar.Value = step * 1000 / StepNames.Length;
@@ -545,11 +590,12 @@ public static partial class Tray
                     if (part.Success)
                     {
                         int value = (2000 + int.Parse(part.Groups[1].Value) * 10) / StepNames.Length;
-                        Ui(delegate { bar.Value = value; activity.Text = text; });
+                        latest = text;
+                        Ui(delegate { bar.Value = value; });
                         if (part.Groups[1].Value != "100") return; // one line in the log, not hundreds
                     }
                     Add(text);
-                    Ui(delegate { activity.Text = text.Length > 130 ? text.Substring(0, 127) + "..." : text; });
+                    latest = text.Length > 130 ? text.Substring(0, 127) + "..." : text;
                 };
                 p.OutputDataReceived += line;
                 p.ErrorDataReceived += line;
@@ -619,12 +665,6 @@ public static partial class Tray
         string VenvPython()
         {
             return Path.Combine(Path.Combine(Path.Combine(home, "venv"), "Scripts"), "python.exe");
-        }
-
-        static bool HasToken(string env)
-        {
-            try { return File.Exists(env) && Regex.IsMatch(File.ReadAllText(env), @"(?m)^HF_TOKEN=\S"); }
-            catch (IOException) { return false; }
         }
 
         static bool IsAdmin()

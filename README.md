@@ -82,16 +82,6 @@ On first run a window offers to download Ajax. Pick **Standard** if unsure and p
 
 The tray looks for your Odysseus in the usual folders and in Docker. If it finds none, you can pick the folder or install Odysseus.
 
-## Add a Hugging Face token
-
-The installer window has an optional box for one. Leave it empty to skip, or make one:
-
-1. Open [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) and sign in.
-2. Press **Create new token**, choose **Read** (or **Read-Only**) and name it.
-3. Copy it and paste it into the box.
-
-Setup saves the token in the `.env` file of your Odysseus folder. Do not share it. You can delete it on the same Hugging Face page.
-
 ## Uninstall
 
 Right-click the tray icon, choose **Change settings...**, then press **Uninstall...**. Windows **Installed apps** and the setup file lead to the same button. You get two choices:

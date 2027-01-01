@@ -5,26 +5,68 @@ Unicode true
 !include "x64.nsh"
 !include "Sections.nsh"
 Var Update
+Var Open
 
 Name "Odysseus Quick Installer"
-OutFile "..\dist\Odysseus-Quick-Installer-0.1.13.exe"
+OutFile "..\dist\Odysseus-Quick-Installer-0.1.21.exe"
 InstallDir "$LOCALAPPDATA\OdysseusTray"
 RequestExecutionLevel user
 !define MUI_ICON "..\assets\icon.ico"
-!define VERSION "0.1.13"
+; Setup's own pages use Outfit; .onInit loads it from setup itself before they appear.
+SetFont "Outfit" 10
+!define VERSION "0.1.21"
+BrandingText "Odysseus Quick Installer ${VERSION}"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "..\assets\setup-side.bmp"
+; Without this Windows enlarges the whole window as a picture on scaled screens.
+ManifestDPIAware true
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\OdysseusTray"
 !define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
-!define MUI_WELCOMEPAGE_TEXT "If Odysseus, your private AI app, is not on this PC yet, setup installs it first. Then it adds:$\r$\n$\r$\n- An icon next to the clock that starts and stops it$\r$\n- A desktop panel that shows how hard your PC works$\r$\n$\r$\nSetup keeps your chats and models. Remove it whenever you like.$\r$\n$\r$\nClick Next to continue."
+!define MUI_WELCOMEPAGE_TITLE "Set up Odysseus Quick Installer"
+!define MUI_WELCOMEPAGE_TEXT "Install Odysseus, start or stop it from the tray, and watch how hard your PC works."
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW ShowWelcome
 !insertmacro MUI_PAGE_WELCOME
-!define MUI_PAGE_HEADER_SUBTEXT "Tick what you want. If unsure, leave it as it is."
+!define MUI_PAGE_HEADER_TEXT "Choose what to add"
+!define MUI_PAGE_HEADER_SUBTEXT "If unsure, leave it as it is."
+!define MUI_COMPONENTSPAGE_TEXT_TOP "Tick what you want, then press Install."
+!define MUI_COMPONENTSPAGE_TEXT_COMPLIST "Add:"
 !insertmacro MUI_PAGE_COMPONENTS
+!define MUI_PAGE_HEADER_TEXT "Installing"
+!define MUI_PAGE_HEADER_SUBTEXT "Keep this window open."
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_FINISHPAGE_RUN "$INSTDIR\OdysseusTray.exe"
-!define MUI_FINISHPAGE_RUN_TEXT "Open it now"
-!define MUI_FINISHPAGE_TEXT "Finished. Look for the gauge icon next to the clock. If you do not see it, click the small ^ arrow there. Right-click the icon to see what it can do."
-!insertmacro MUI_PAGE_FINISH
+; No finish page: the app's own window says what to do next, and setup then closes by itself.
+AutoCloseWindow true
 !insertmacro MUI_LANGUAGE "English"
+
+; The side picture is four times the size it shows at. NSIS would drop pixels to shrink it,
+; so draw it again with smooth (halftone) scaling at the exact size of its place.
+!macro SharpPicture CONTROL
+  System::Call '*(i,i,i,i) p.r0'
+  System::Call 'user32::GetClientRect(p ${CONTROL}, p r0)'
+  System::Call '*$0(i,i,i.r1,i.r2)'
+  System::Free $0
+  System::Call 'user32::LoadImage(p 0, t "$PLUGINSDIR\modern-wizard.bmp", i 0, i 0, i 0, i 0x10) p.r3'
+  System::Call 'user32::GetDC(p 0) p.r4'
+  System::Call 'gdi32::CreateCompatibleDC(p r4) p.r5'
+  System::Call 'gdi32::CreateCompatibleDC(p r4) p.r6'
+  System::Call 'gdi32::CreateCompatibleBitmap(p r4, i r1, i r2) p.r7'
+  System::Call 'gdi32::SelectObject(p r5, p r3) p.r8'
+  System::Call 'gdi32::SelectObject(p r6, p r7) p.r9'
+  System::Call 'gdi32::SetStretchBltMode(p r6, i 4)'
+  System::Call 'gdi32::SetBrushOrgEx(p r6, i 0, i 0, p 0)'
+  System::Call 'gdi32::StretchBlt(p r6, i 0, i 0, i r1, i r2, p r5, i 0, i 0, i 656, i 1256, i 0x00CC0020)'
+  System::Call 'gdi32::SelectObject(p r5, p r8)'
+  System::Call 'gdi32::SelectObject(p r6, p r9)'
+  System::Call 'gdi32::DeleteDC(p r5)'
+  System::Call 'gdi32::DeleteDC(p r6)'
+  System::Call 'user32::ReleaseDC(p 0, p r4)'
+  System::Call 'gdi32::DeleteObject(p r3)'
+  SendMessage ${CONTROL} 0x0172 0 $7
+!macroend
+
+Function ShowWelcome
+  !insertmacro SharpPicture $mui.WelcomePage.Image
+FunctionEnd
 
 !macro BuildApp OUT
   InitPluginsDir
@@ -48,7 +90,7 @@ RequestExecutionLevel user
     Abort
 !macroend
 
-Section "Install the app (needed)" SecApp
+Section "Tray app (required)" SecApp
   SectionIn RO
   !insertmacro BuildApp "$PLUGINSDIR\src\OdysseusTray.exe"
   ; Odysseus first. Nothing is added to the PC until it is there.
@@ -57,7 +99,10 @@ Section "Install the app (needed)" SecApp
   check:
   DetailPrint "Checking for Odysseus..."
   ExecWait '"$PLUGINSDIR\src\OdysseusTray.exe" --prepare' $0
+  StrCpy $Open "1"
   StrCmp $0 "0" ready
+  StrCpy $Open "0"
+  StrCmp $0 "2" ready
     MessageBox MB_ICONINFORMATION "Odysseus is not set up yet, so Odysseus Quick Installer was not installed. Run setup again when you are ready."
     Abort
   ready:
@@ -94,12 +139,12 @@ Section "Install the app (needed)" SecApp
   WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
 SectionEnd
 
-Section "Put a shortcut on the desktop" SecDesktop
+Section "Desktop shortcut" SecDesktop
   Delete "$DESKTOP\Odysseus Tray.lnk"
   CreateShortcut "$DESKTOP\Odysseus Quick Installer.lnk" "$INSTDIR\OdysseusTray.exe"
 SectionEnd
 
-Section "List it in the Start menu" SecMenu
+Section "Start menu entry" SecMenu
   Delete "$SMPROGRAMS\Odysseus Tray.lnk"
   CreateShortcut "$SMPROGRAMS\Odysseus Quick Installer.lnk" "$INSTDIR\OdysseusTray.exe"
 SectionEnd
@@ -108,7 +153,7 @@ Section /o "Open when Windows starts" SecStartup
   WriteRegStr HKCU "${RUNKEY}" "OdysseusTray" '"$INSTDIR\OdysseusTray.exe" --startup'
 SectionEnd
 
-Section "Show a desktop panel" SecWidget
+Section "Desktop widget" SecWidget
 SectionEnd
 
 ; The app reads the last "widget=" line.
@@ -128,6 +173,11 @@ SectionEnd
 
 ; Already installed: show the app's settings window (update, change settings or uninstall).
 Function .onInit
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR\font"
+  File "..\assets\fonts\Outfit.ttf"
+  System::Call 'gdi32::AddFontResourceExW(w "$PLUGINSDIR\font\Outfit.ttf", i 0x10, p 0)'
+  SetOutPath "$TEMP"
   ; One setup window at a time.
   System::Call 'kernel32::CreateMutex(p 0, i 0, t "OdysseusTraySetup") p .r1 ?e'
   Pop $0
@@ -152,9 +202,17 @@ Function .onInit
   done:
 FunctionEnd
 
+; Let go of the font so that setup can delete its temporary files.
+Function .onGUIEnd
+  System::Call 'gdi32::RemoveFontResourceExW(w "$PLUGINSDIR\font\Outfit.ttf", i 0x10, p 0)'
+FunctionEnd
+
 Function .onInstSuccess
-  StrCmp $Update "1" 0 +2
+  StrCmp $Update "1" open
+  StrCmp $Open "1" 0 done
+  open:
     Exec '"$INSTDIR\OdysseusTray.exe"'
+  done:
 FunctionEnd
 
 Function .onInstFailed
