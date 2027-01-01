@@ -1,0 +1,46 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: powershell -ExecutionPolicy Bypass -File .\build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OdysseusTray
+          path: dist/OdysseusTray.exe
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: gh release create ${{ github.ref_name }} dist/OdysseusTray.exe --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+  installer:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y nsis
+      - run: mkdir -p dist && makensis installer/setup.nsi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OdysseusTray-Setup
+          path: dist/OdysseusTray-Setup-*.exe
+      - run: cd dist && sha256sum OdysseusTray-Setup-*.exe > "$(ls OdysseusTray-Setup-*.exe).sha256"
+      - if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: dist/OdysseusTray-Setup-*.exe
+      - if: startsWith(github.ref, 'refs/tags/v')
+        run: gh release upload ${{ github.ref_name }} dist/OdysseusTray-Setup-*.exe dist/*.sha256
+        env:
+          GH_TOKEN: ${{ github.token }}

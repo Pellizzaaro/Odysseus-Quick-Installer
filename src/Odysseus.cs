@@ -1,0 +1,1894 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Management;
+using System.Net;
+using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+using System.Globalization;
+using System.Reflection;
+using System.Text.RegularExpressions;
+
+[assembly: AssemblyTitle("Odysseus")]
+[assembly: AssemblyVersion("0.1.4.0")]
+[assembly: AssemblyProduct("Odysseus Tray (unofficial)")]
+
+public static class Tray
+{
+    static string Url = "http://127.0.0.1:7000";
+    static int port = 7000;
+    static bool docker;
+    static string container = "", repo = "", appDir = "";
+    static StreamWriter log;
+    static readonly object gate = new object();
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct BasicLimits {
+        public long PerProcessTime, PerJobTime; public uint Flags;
+        public UIntPtr MinSet, MaxSet; public uint ActiveProcesses;
+        public UIntPtr Affinity; public uint Priority, Scheduling;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct ExtendedLimits {
+        public BasicLimits Basic;
+        public ulong ReadOps, WriteOps, OtherOps, ReadBytes, WriteBytes, OtherBytes;
+        public UIntPtr ProcessMemory, JobMemory, PeakProcess, PeakJob;
+    }
+    [DllImport("kernel32.dll")] static extern IntPtr CreateJobObject(IntPtr a, string name);
+    [DllImport("kernel32.dll")] static extern bool SetInformationJobObject(IntPtr job, int cls, ref ExtendedLimits info, int len);
+    [DllImport("kernel32.dll")] static extern bool AssignProcessToJobObject(IntPtr job, IntPtr process);
+
+    static bool PortOpen()
+    {
+        using (var c = new TcpClient())
+        {
+            try { var r = c.BeginConnect("127.0.0.1", port, null, null);
+                  return r.AsyncWaitHandle.WaitOne(500) && c.Connected; }
+            catch { return false; }
+        }
+    }
+
+    static void Write(object s, DataReceivedEventArgs e)
+    {
+        if (e.Data == null) return;
+        lock (gate) { log.WriteLine(e.Data); }
+    }
+
+    [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int value, int size);
+
+    static readonly Color Back = Color.FromArgb(31, 33, 40);
+    static readonly Color Hover = Color.FromArgb(49, 52, 63);
+    static readonly Color Line = Color.FromArgb(58, 61, 72);
+    static readonly Color Fore = Color.FromArgb(232, 234, 240);
+    static readonly Color Dim = Color.FromArgb(132, 137, 150);
+    static readonly Color Accent = Color.FromArgb(224, 108, 117);
+
+    class DarkRenderer : ToolStripProfessionalRenderer
+    {
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        { e.Graphics.Clear(Back); }
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        { using (var p = new Pen(Line)) e.Graphics.DrawRectangle(p, 0, 0, e.ToolStrip.Width - 1, e.ToolStrip.Height - 1); }
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            if (!e.Item.Selected || !e.Item.Enabled) return;
+            var r = new Rectangle(4, 1, e.Item.Width - 8, e.Item.Height - 2);
+            int d = 10;
+            using (var path = new GraphicsPath())
+            using (var brush = new SolidBrush(Hover))
+            {
+                path.AddArc(r.X, r.Y, d, d, 180, 90);
+                path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+                path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+                path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+                path.CloseFigure();
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                e.Graphics.FillPath(brush, path);
+            }
+        }
+        protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+        {
+            Color c = e.Item.Tag is Color ? (Color)e.Item.Tag : (e.Item.Enabled ? Fore : Dim);
+            var r = new Rectangle(16, 0, e.Item.Width - 20, e.Item.Height);
+            TextRenderer.DrawText(e.Graphics, e.Text, e.TextFont, r, c,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+            if (!(e.Item.Tag is bool)) return;
+            bool on = (bool)e.Item.Tag;
+            float k = e.Graphics.DpiX / 96f;
+            var t = new RectangleF(e.Item.Width - 48 * k, (e.Item.Height - 16 * k) / 2, 32 * k, 16 * k);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var path = Round(t, t.Height / 2))
+            using (var brush = new SolidBrush(on ? Accent : Line)) e.Graphics.FillPath(brush, path);
+            using (var knob = new SolidBrush(Fore))
+                e.Graphics.FillEllipse(knob, on ? t.Right - 14 * k : t.X + 2 * k, t.Y + 2 * k, 12 * k, 12 * k);
+        }
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        { using (var p = new Pen(Line)) e.Graphics.DrawLine(p, 12, e.Item.Height / 2, e.Item.Width - 12, e.Item.Height / 2); }
+    }
+
+    class Model { public int Pid, Parent; public string Exe, Command; }
+
+    // llama-server processes, and the Python llama.cpp server.
+    static List<Model> Running()
+    {
+        var list = new List<Model>();
+        try
+        {
+            var q = "SELECT ProcessId, ParentProcessId, ExecutablePath, CommandLine FROM Win32_Process " +
+                    "WHERE Name = 'llama-server.exe' OR (Name LIKE 'python%' AND CommandLine LIKE '%llama_cpp.server%')";
+            using (var search = new ManagementObjectSearcher(q))
+                foreach (ManagementObject o in search.Get())
+                {
+                    var m = new Model();
+                    m.Pid = Convert.ToInt32(o["ProcessId"]);
+                    m.Parent = Convert.ToInt32(o["ParentProcessId"]);
+                    m.Exe = o["ExecutablePath"] as string;
+                    m.Command = o["CommandLine"] as string;
+                    if (m.Exe != null && m.Command != null) list.Add(m);
+                }
+        }
+        catch { }
+        return list;
+    }
+
+    static string Arguments(Model m)
+    {
+        string c = m.Command.Trim();
+        int end;
+        if (c.StartsWith("\"")) end = c.IndexOf('"', 1) + 1;
+        else if (c.StartsWith(m.Exe, StringComparison.OrdinalIgnoreCase)) end = m.Exe.Length;
+        else end = c.IndexOf(' ');
+        return end <= 0 ? "" : c.Substring(end).Trim();
+    }
+
+    // Saved form: one "program<TAB>arguments" line per server.
+    static List<string> Lines(List<Model> models)
+    {
+        var lines = new List<string>();
+        foreach (var m in models)
+        {
+            // A venv's python.exe starts a second copy of itself; keep only the first.
+            if (models.Exists(delegate(Model p) { return p.Pid == m.Parent; })) continue;
+            lines.Add(m.Exe + "\t" + Arguments(m));
+        }
+        return lines;
+    }
+
+    static void Remember(string file, List<Model> models, bool exact)
+    {
+        var now = Lines(models);
+        if (now.Count == 0) return;
+        if (!exact && File.Exists(file))
+        {
+            // If one of several servers has crashed, keep the full saved set.
+            var saved = new List<string>(File.ReadAllLines(file));
+            if (now.Count < saved.Count && now.TrueForAll(delegate(string l) { return saved.Contains(l); })) return;
+        }
+        try { File.WriteAllLines(file, now.ToArray()); } catch { }
+    }
+
+    static string Name(List<Model> models)
+    {
+        var lines = Lines(models);
+        if (lines.Count > 1) return lines.Count + " models running";
+        var match = System.Text.RegularExpressions.Regex.Match(lines[0], "(?:-m|--model)[ =]+(?:\"([^\"]+)\"|(\\S+))");
+        if (!match.Success) return "Model running";
+        return Path.GetFileNameWithoutExtension(match.Groups[1].Value + match.Groups[2].Value);
+    }
+
+    static GraphicsPath Round(RectangleF r, float radius)
+    {
+        var path = new GraphicsPath();
+        float d = radius * 2;
+        path.AddArc(r.X, r.Y, d, d, 180, 90);
+        path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
+    }
+
+    // ---------- usage numbers ----------
+    public class Stats
+    {
+        public bool Server;
+        public string Model = "Model stopped";
+        public bool ModelOn;
+        public float Gpu = -1, VramUsed, VramTotal, Temp = -1, Power = -1, Cpu, RamUsed, RamTotal, DiskFree, Speed = -1;
+        public object Copy() { return MemberwiseClone(); }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    class MemoryStatus
+    {
+        public uint Length = 64, Load;
+        public ulong TotalPhys, AvailPhys, TotalPage, AvailPage, TotalVirtual, AvailVirtual, AvailExtended;
+    }
+    [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx([In, Out] MemoryStatus m);
+    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    static long lastIdle, lastTotal;
+
+    static float Number(string text)
+    {
+        float v;
+        return float.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : -1;
+    }
+
+    static void ReadGpu(Stats s)
+    {
+        try
+        {
+            var info = new ProcessStartInfo("nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits");
+            info.UseShellExecute = false; info.CreateNoWindow = true; info.RedirectStandardOutput = true;
+            using (var p = Process.Start(info))
+            {
+                string line = p.StandardOutput.ReadLine();
+                p.WaitForExit(3000);
+                if (line == null) return;
+                var f = line.Split(',');
+                if (f.Length < 5) return;
+                s.Gpu = Number(f[0]); s.VramUsed = Number(f[1]) / 1024f; s.VramTotal = Number(f[2]) / 1024f;
+                s.Temp = Number(f[3]); s.Power = Number(f[4]);
+            }
+        }
+        catch { }
+    }
+
+    // Last generation speed that llama-server wrote to a log.
+    static float ReadSpeed(string dir)
+    {
+        try
+        {
+            var files = new List<FileInfo>();
+            var own = new FileInfo(Path.Combine(dir, "tray-model.log"));
+            if (own.Exists) files.Add(own);
+            var temp = new DirectoryInfo(Path.Combine(Path.GetTempPath(), "odysseus-tmux"));
+            if (temp.Exists) files.AddRange(temp.GetFiles("*.log"));
+            files.Sort(delegate(FileInfo a, FileInfo b) { return b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc); });
+            for (int i = 0; i < files.Count && i < 4; i++)
+                using (var f = new FileStream(files[i].FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                {
+                    f.Seek(Math.Max(0, f.Length - 65536), SeekOrigin.Begin);
+                    var found = Regex.Matches(new StreamReader(f).ReadToEnd(), @"(?<!prompt )eval time\s*=.*?([\d.]+) tokens per second");
+                    if (found.Count > 0) return Number(found[found.Count - 1].Groups[1].Value);
+                }
+        }
+        catch { }
+        return -1;
+    }
+
+    static void Collect(string dir, Stats s, bool slow)
+    {
+        s.Server = PortOpen();
+        ReadGpu(s);
+        var memory = new MemoryStatus();
+        if (GlobalMemoryStatusEx(memory))
+        {
+            s.RamTotal = memory.TotalPhys / 1073741824f;
+            s.RamUsed = (memory.TotalPhys - memory.AvailPhys) / 1073741824f;
+        }
+        long idle, kernel, user;
+        if (GetSystemTimes(out idle, out kernel, out user))
+        {
+            long total = kernel + user;
+            if (lastTotal != 0 && total > lastTotal) s.Cpu = 100f * (1f - (float)(idle - lastIdle) / (total - lastTotal));
+            lastIdle = idle; lastTotal = total;
+        }
+        if (!slow) return;
+        if (docker) FindContainer();
+        var models = Running();
+        var inside = ContainerModels();
+        if (models.Count > 0) Remember(Path.Combine(dir, "tray-model.txt"), models, false);
+        if (inside.Count > 0) SaveContainerModels(inside, false);
+        s.ModelOn = models.Count + inside.Count > 0;
+        s.Model = !s.ModelOn ? "Model stopped" : models.Count > 0 ? Name(models) : ContainerName(inside);
+        s.Speed = !s.ModelOn ? -1 : models.Count > 0 ? ReadSpeed(dir) : ContainerSpeed();
+        try { s.DiskFree = new DriveInfo(Path.GetPathRoot(dir)).AvailableFreeSpace / 1073741824f; } catch { }
+    }
+
+    // ---------- desktop widget ----------
+    public const int WidgetWidth = 260, WidgetHeight = 262, CompactHeight = 94;
+
+    public static void DrawWidget(Graphics g, Stats s, bool compact)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+        g.Clear(Back);
+        using (var title = new Font("Segoe UI", 15f, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var text = new Font("Segoe UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (var fore = new SolidBrush(Fore))
+        using (var dim = new SolidBrush(Dim))
+        using (var accent = new SolidBrush(Accent))
+        using (var track = new SolidBrush(Hover))
+        using (var right = new StringFormat { Alignment = StringAlignment.Far })
+        using (var cut = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
+        {
+            g.DrawString("Odysseus", title, fore, 16, 12);
+            g.DrawString(s.Server ? "online" : "offline", text, s.Server ? accent : dim, new RectangleF(16, 15, 206, 18), right);
+            // Arrow that collapses or expands the widget.
+            using (var pen = new Pen(Dim, 2))
+                g.DrawLines(pen, compact ? new PointF[] { new PointF(232, 20), new PointF(237, 25), new PointF(242, 20) }
+                                         : new PointF[] { new PointF(232, 25), new PointF(237, 20), new PointF(242, 25) });
+            g.DrawString(s.Model, text, s.ModelOn ? fore : dim, new RectangleF(16, 36, 228, 18), cut);
+            float y = 62;
+            if (compact)
+            {
+                var n = CultureInfo.InvariantCulture;
+                g.DrawString(s.Gpu >= 0 ? "VRAM " + s.VramUsed.ToString("0.0", n) + " / " + s.VramTotal.ToString("0.0", n) + " GB" : "No NVIDIA data", text, dim, 16, y);
+                g.DrawString(s.Speed >= 0 ? s.Speed.ToString("0.0", n) + " tok/s" : "", text, fore, new RectangleF(16, y, 228, 18), right);
+                using (var p = Round(new RectangleF(16, 82, 228, 4), 2)) g.FillPath(track, p);
+                float used = s.Gpu >= 0 && s.VramTotal > 0 ? 228 * Math.Min(1, s.VramUsed / s.VramTotal) : 0;
+                if (used >= 4) using (var p = Round(new RectangleF(16, 82, used, 4), 2)) g.FillPath(accent, p);
+                return;
+            }
+            Action<string, string, float> bar = delegate(string label, string value, float part)
+            {
+                g.DrawString(label, text, dim, 16, y);
+                g.DrawString(value, text, fore, new RectangleF(16, y, 228, 18), right);
+                using (var p = Round(new RectangleF(16, y + 19, 228, 6), 3)) g.FillPath(track, p);
+                float w = 228 * Math.Max(0, Math.Min(1, part));
+                if (w >= 6) using (var p = Round(new RectangleF(16, y + 19, w, 6), 3)) g.FillPath(accent, p);
+                y += 35;
+            };
+            var c = CultureInfo.InvariantCulture;
+            bool gpu = s.Gpu >= 0;
+            bar("GPU", gpu ? s.Gpu.ToString("0", c) + "%" : "no NVIDIA data", s.Gpu / 100f);
+            bar("VRAM", gpu ? s.VramUsed.ToString("0.0", c) + " / " + s.VramTotal.ToString("0.0", c) + " GB" : "-", gpu ? s.VramUsed / s.VramTotal : 0);
+            bar("RAM", s.RamUsed.ToString("0.0", c) + " / " + s.RamTotal.ToString("0.0", c) + " GB", s.RamTotal > 0 ? s.RamUsed / s.RamTotal : 0);
+            bar("CPU", s.Cpu.ToString("0", c) + "%", s.Cpu / 100f);
+            Action<string, string> row = delegate(string label, string value)
+            {
+                g.DrawString(label, text, dim, 16, y);
+                g.DrawString(value, text, fore, new RectangleF(16, y, 228, 18), right);
+                y += 19;
+            };
+            row("GPU heat and power", (s.Temp >= 0 ? s.Temp.ToString("0", c) + " \u00B0C" : "-") + "   " + (s.Power >= 0 ? s.Power.ToString("0", c) + " W" : "-"));
+            row("Last reply speed", s.Speed >= 0 ? s.Speed.ToString("0.0", c) + " tok/s" : "-");
+            row("Free disk space", s.DiskFree.ToString("0", c) + " GB");
+        }
+    }
+
+    [DllImport("user32.dll")] static extern IntPtr FindWindow(string cls, string name);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr(IntPtr hwnd, int index, IntPtr value);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr hwnd, IntPtr after, int x, int y, int w, int h, uint flags);
+
+    class Widget : Form
+    {
+        public Stats Data = new Stats();
+        readonly float scale;
+        Point grab;
+        public Action Toggle;
+        readonly bool compact;
+        public Widget(float scale, bool onTop, bool compact)
+        {
+            this.compact = compact;
+            this.scale = scale;
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            DoubleBuffered = true;
+            TopMost = onTop;
+            ClientSize = new Size((int)(WidgetWidth * scale), (int)((compact ? CompactHeight : WidgetHeight) * scale));
+        }
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams
+        {
+            get { var p = base.CreateParams; p.ExStyle |= 0x80 | 0x08000000; return p; } // no Alt-Tab, no focus
+        }
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            int round = 2; DwmSetWindowAttribute(Handle, 33, ref round, 4);
+            if (TopMost) return;
+            // Owned by the desktop, so "show desktop" leaves it visible.
+            SetWindowLongPtr(Handle, -8, FindWindow("Progman", null));
+            SetWindowPos(Handle, new IntPtr(1), 0, 0, 0, 0, 0x13);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.ScaleTransform(scale, scale);
+            DrawWidget(e.Graphics, Data, compact);
+        }
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            grab = e.Location;
+            if (e.Button == MouseButtons.Left && e.X > 224 * scale && e.Y < 34 * scale && Toggle != null) Toggle();
+        }
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (e.Button == MouseButtons.Left) Location = new Point(Left + e.X - grab.X, Top + e.Y - grab.Y);
+        }
+    }
+
+    // ---------- settings and install ----------
+    const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+
+    static bool StartsWithWindows()
+    {
+        using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("OdysseusTray") != null;
+    }
+    static void SetStartsWithWindows(bool on)
+    {
+        using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+        {
+            if (on) k.SetValue("OdysseusTray", "\"" + Application.ExecutablePath + "\" --startup");
+            else k.DeleteValue("OdysseusTray", false);
+        }
+    }
+
+    static int Setting(Dictionary<string, int> all, string key, int fallback)
+    {
+        int v; return all.TryGetValue(key, out v) ? v : fallback;
+    }
+
+    static bool RunSetup()
+    {
+        string script = Path.Combine(Path.GetTempPath(), "odysseus-setup-" + Guid.NewGuid().ToString("N") + ".ps1");
+        using (var from = Assembly.GetExecutingAssembly().GetManifestResourceStream("install.ps1"))
+        using (var to = File.Create(script)) from.CopyTo(to);
+        try
+        {
+            var info = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\"");
+            info.UseShellExecute = true;
+            using (var p = Process.Start(info)) { p.WaitForExit(); return p.ExitCode == 0; }
+        }
+        finally { try { File.Delete(script); } catch { } }
+    }
+
+
+    // ---------- running other programs ----------
+    static string Run(string exe, string args, string dir, string input, int timeout, out int code)
+    {
+        code = -1;
+        try
+        {
+            var info = new ProcessStartInfo(exe, args);
+            info.UseShellExecute = false; info.CreateNoWindow = true;
+            info.RedirectStandardOutput = true; info.RedirectStandardError = true;
+            info.RedirectStandardInput = input != null;
+            if (dir != null) info.WorkingDirectory = dir;
+            var output = new StringBuilder();
+            using (var p = new Process())
+            {
+                p.StartInfo = info;
+                p.OutputDataReceived += delegate(object o, DataReceivedEventArgs e) { if (e.Data != null) lock (output) output.Append(e.Data + "\n"); };
+                p.ErrorDataReceived += delegate { };
+                p.Start();
+                p.BeginOutputReadLine(); p.BeginErrorReadLine();
+                if (input != null) { p.StandardInput.Write("\n" + input.Replace("\r", "")); p.StandardInput.Close(); }
+                if (!p.WaitForExit(timeout)) { try { p.Kill(); } catch { } return ""; }
+                p.WaitForExit();
+                code = p.ExitCode;
+            }
+            lock (output) return output.ToString().Trim();
+        }
+        catch { return ""; }
+    }
+
+    static string Docker(string args, string input, int timeout)
+    {
+        int code;
+        string text = Run("docker", args, Directory.Exists(repo) ? repo : null, input, timeout, out code);
+        return code == 0 ? text : "";
+    }
+
+    const string FindArgs = "ps -a --filter label=com.docker.compose.service=odysseus --format \"{{.ID}}|{{.State}}|{{.Label \\\"com.docker.compose.project.working_dir\\\"}}\"";
+
+    static void FindContainer()
+    {
+        container = "";
+        foreach (string line in Docker(FindArgs, null, 15000).Split('\n'))
+        {
+            var f = line.Split('|');
+            if (f.Length < 3 || f[2] == "") continue;
+            if (repo != "" && !string.Equals(Path.GetFullPath(f[2]), Path.GetFullPath(repo), StringComparison.OrdinalIgnoreCase)) continue;
+            if (f[1] == "running") container = f[0];
+        }
+    }
+
+    // ---------- models inside the Docker container ----------
+    const string Each = @"for p in /proc/[0-9]*; do
+  a=$(tr '\000' '\n' < $p/cmdline 2>/dev/null) || continue
+  first=$(printf '%s\n' ""$a"" | head -n 1)
+  case ""${first##*/}"" in
+    llama-server) ;;
+    python*) printf '%s\n' ""$a"" | grep -qx llama_cpp.server || continue ;;
+    *) continue ;;
+  esac
+";
+    const string ListScript = Each + @"  m=$(printf '%s\n' ""$a"" | grep -A1 -x -e -m -e --model | sed -n 2p)
+  echo ""${p#/proc/}|$(awk '/^Uid:/{u=$2} /^Gid:/{g=$2} END{print u"":""g}' $p/status)|$m""
+done
+";
+    // Saves each server's arguments, environment and folder, and writes start.sh.
+    const string SaveScript = Each + @"  list=""$list ${p#/proc/}""
+done
+[ -n ""$list"" ] || exit 0
+umask 077
+d=/app/data/tray-model
+rm -rf $d; mkdir -p $d
+i=0
+for n in $list; do
+  i=$((i+1))
+  cat /proc/$n/cmdline > $d/$i.cmd && cat /proc/$n/environ > $d/$i.env || continue
+  readlink /proc/$n/cwd > $d/$i.cwd
+  printf 'cd ""$(cat %s/%s.cwd)"" 2>/dev/null; cat %s/%s.env %s/%s.cmd | xargs -0 sh -c '\''exec env -i ""$@"" >>/tmp/tray-model.log 2>&1'\'' sh &\n' $d $i $d $i $d $i >> $d/start.sh
+done
+echo wait >> $d/start.sh
+";
+
+    static List<string[]> ContainerModels()
+    {
+        var list = new List<string[]>();
+        if (!docker || container == "") return list;
+        foreach (string line in Docker("exec -i " + container + " sh -s", ListScript, 15000).Split('\n'))
+        {
+            var f = line.Split(new char[] { '|' }, 3);
+            if (f.Length == 3) list.Add(f);
+        }
+        return list;
+    }
+
+    static string containerSaved = "";
+    static void SaveContainerModels(List<string[]> models, bool exact)
+    {
+        var names = new List<string>();
+        foreach (var m in models) names.Add(m[2]);
+        names.Sort();
+        string key = string.Join(";", names.ToArray());
+        // Keep the larger saved set if one of several servers has crashed.
+        if (!exact && (key == containerSaved || containerSaved.Split(';').Length > names.Count)) return;
+        Docker("exec -i -u " + models[0][1] + " " + container + " sh -s", SaveScript, 15000);
+        containerSaved = key;
+        File.WriteAllText(Path.Combine(appDir, "docker-model-user.txt"), models[0][1]);
+    }
+
+    static string ContainerName(List<string[]> models)
+    {
+        if (models.Count > 1) return models.Count + " models running";
+        return models[0][2] == "" ? "Model running" : models[0][2].Substring(models[0][2].LastIndexOf('/') + 1).Replace(".gguf", "");
+    }
+
+    static float ContainerSpeed()
+    {
+        string line = Docker("exec -i " + container + " sh -s",
+            "tail -q -n 300 /tmp/tray-model.log /tmp/odysseus-tmux/*.log 2>/dev/null | grep 'eval time' | grep -v 'prompt eval' | tail -n 1\n", 10000);
+        var found = Regex.Match(line, @"([\d.]+) tokens per second");
+        return found.Success ? Number(found.Groups[1].Value) : -1;
+    }
+
+    // ---------- finding the installation ----------
+    static bool Installed(string dir)
+    {
+        if (!File.Exists(Path.Combine(dir, "launch-windows.ps1")) || !File.Exists(Path.Combine(dir, "venv\\Scripts\\python.exe"))) return false;
+        return File.Exists(Path.Combine(dir, "venv\\.requirements_hash")) || File.Exists(Path.Combine(dir, "tray-installed"))
+            || File.Exists(Path.Combine(dir, "data\\app.db"));
+    }
+
+    // Returns "native|folder", "docker|folder" or null.
+    static string Detect()
+    {
+        string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var folders = new List<string>();
+        foreach (string sub in new string[] { "odysseus", "Downloads\\odysseus", "Documents\\odysseus", "Documents\\GitHub\\odysseus", "Desktop\\odysseus" })
+            folders.Add(Path.Combine(user, sub));
+        folders.Add("C:\\odysseus");
+
+        string stopped = null;
+        foreach (string line in Docker(FindArgs, null, 15000).Split('\n'))
+        {
+            var f = line.Split('|');
+            if (f.Length < 3 || !Directory.Exists(f[2])) continue;
+            if (f[1] == "running") return "docker|" + f[2];
+            stopped = "docker|" + f[2];
+        }
+        foreach (string folder in folders)
+            if (Installed(folder)) return "native|" + folder;
+        return stopped;
+    }
+
+    static string Locate(bool duringSetup)
+    {
+        string config = Path.Combine(appDir, "install.txt");
+        if (File.Exists(config))
+        {
+            var saved = File.ReadAllText(config).Trim().Split('|');
+            if (saved.Length == 2 && Directory.Exists(saved[1]) && (saved[0] == "docker" || Installed(saved[1]))) return saved[0] + "|" + saved[1];
+        }
+        string found = Detect();
+        if (found == null)
+        {
+            var answer = Box.Show("No Odysseus installation was found.\n\nInstall it now, or show the app where your existing copy is.",
+                "Odysseus Tray", MessageBoxButtons.YesNoCancel, "Install Odysseus", "Choose folder", "Cancel");
+            if (answer == DialogResult.No)
+                using (var pick = new FolderBrowserDialog())
+                {
+                    pick.Description = "Choose the odysseus folder";
+                    if (pick.ShowDialog() != DialogResult.OK) return null;
+                    if (Installed(pick.SelectedPath)) found = "native|" + pick.SelectedPath;
+                    else if (File.Exists(Path.Combine(pick.SelectedPath, "docker-compose.yml"))) found = "docker|" + pick.SelectedPath;
+                    else Box.Show("That folder has no finished Odysseus installation.", "Odysseus Tray");
+                }
+            else if (answer == DialogResult.Yes)
+            {
+                string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "odysseus");
+                if (RunSetup() && Installed(home)) found = "native|" + home;
+            }
+        }
+        if (found != null)
+        {
+            File.WriteAllText(config, found);
+            if (!duringSetup) Box.Show("Connected to your " + (found.StartsWith("docker") ? "Docker" : "native") + " installation:\n" + found.Split('|')[1] +
+                "\n\nThe tray icon is next to the clock, possibly under the ^ arrow.", "Odysseus Tray");
+        }
+        return found;
+    }
+
+    static void ResolveUrl()
+    {
+        port = docker ? 7011 : 7000;
+        if (docker)
+        {
+            string env = Path.Combine(repo, ".env");
+            if (File.Exists(env))
+                foreach (string line in File.ReadAllLines(env))
+                {
+                    int v;
+                    if (line.StartsWith("APP_PORT=") && int.TryParse(line.Substring(9).Trim(), out v)) port = v;
+                }
+            var m = Regex.Match(Docker("compose port odysseus 7000", null, 15000), @":(\d+)$");
+            if (m.Success) port = int.Parse(m.Groups[1].Value);
+        }
+        Url = "http://127.0.0.1:" + port;
+    }
+
+    // ---------- the native server ----------
+    static Process server;
+    static IntPtr job;
+
+    static void StartNativeServer()
+    {
+        string launcher = File.ReadAllText(Path.Combine(repo, "launch-windows.ps1"));
+        if (File.Exists(Path.Combine(repo, "tray-nobrowser")) || File.Exists(Path.Combine(repo, "launch-nobrowser.ps1")))
+            launcher = Regex.Replace(launcher, @"(?m)^\$browserBin = & \$venvPy scripts\\install_agent_browser\.py[^\r\n]*", "$$browserBin = $$null");
+        // The copy does not stop when a program writes to the error stream.
+        string script = Path.Combine(repo, "launch-tray.ps1");
+        File.WriteAllText(script, launcher.Replace("$ErrorActionPreference = \"Stop\"", "$ErrorActionPreference = \"Continue\""), new UTF8Encoding(true));
+
+        var psi = new ProcessStartInfo("powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + script + "\"");
+        psi.WorkingDirectory = repo;
+        psi.UseShellExecute = false; psi.CreateNoWindow = true;
+        psi.RedirectStandardOutput = true; psi.RedirectStandardError = true;
+        psi.EnvironmentVariables["ODYSSEUS_NO_OPEN"] = "1";
+        psi.EnvironmentVariables["PYTHONUNBUFFERED"] = "1";
+        psi.EnvironmentVariables["PYTHONIOENCODING"] = "utf-8";
+        server = new Process();
+        server.StartInfo = psi;
+        server.OutputDataReceived += Write;
+        server.ErrorDataReceived += Write;
+        server.Start();
+        AssignProcessToJobObject(job, server.Handle);
+        server.BeginOutputReadLine();
+        server.BeginErrorReadLine();
+    }
+
+    static void StopNativeServer()
+    {
+        int code;
+        var ids = new List<int>();
+        if (server != null && !server.HasExited) ids.Add(server.Id);
+        else
+            using (var search = new ManagementObjectSearcher("SELECT ProcessId FROM Win32_Process WHERE Name LIKE 'python%' AND CommandLine LIKE '%uvicorn app:app%'"))
+                foreach (ManagementObject o in search.Get()) ids.Add(Convert.ToInt32(o["ProcessId"]));
+        foreach (int id in ids) Run("taskkill", "/PID " + id + " /T /F", null, null, 20000, out code);
+        server = null;
+    }
+
+    // Returns an error message, or null when it worked.
+    static string StartDocker()
+    {
+        int code;
+        Run("docker", "info", null, null, 20000, out code);
+        if (code != 0)
+        {
+            string desktop = Path.Combine(Environment.GetEnvironmentVariable("ProgramFiles"), "Docker\\Docker\\Docker Desktop.exe");
+            if (File.Exists(desktop)) Process.Start(desktop);
+            for (int i = 0; i < 40 && code != 0; i++) { Thread.Sleep(3000); Run("docker", "info", null, null, 10000, out code); }
+            if (code != 0) return "Docker is not running.";
+        }
+        Run("docker", "compose up -d", repo, null, 600000, out code);
+        if (code != 0) return "docker compose up failed. Run it in the odysseus folder to see why.";
+        FindContainer();
+        return null;
+    }
+
+    // ---------- log window ----------
+    class LogWindow : Form
+    {
+        static readonly Dictionary<string, LogWindow> open = new Dictionary<string, LogWindow>();
+
+        public static void Open(string title, Func<string> read)
+        {
+            LogWindow w;
+            if (open.TryGetValue(title, out w) && !w.IsDisposed) { w.Activate(); return; }
+            w = new LogWindow(title, read);
+            open[title] = w;
+            w.Show();
+        }
+
+        LogWindow(string title, Func<string> read)
+        {
+            float k;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
+            Text = title;
+            BackColor = Back; ForeColor = Fore;
+            Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            StartPosition = FormStartPosition.CenterScreen;
+            ClientSize = new Size((int)(860 * k), (int)(500 * k));
+            var box = new TextBox { Multiline = true, ReadOnly = true, WordWrap = false, ScrollBars = ScrollBars.Both,
+                Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(20, 21, 26), ForeColor = Fore,
+                Font = new Font("Consolas", 9.5f), MaxLength = 0 };
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = (int)(44 * k), Padding = new Padding((int)(8 * k)) };
+            var follow = new CheckBox { Text = "Keep updating (untick to read or select)", Checked = true, AutoSize = true, Font = new Font("Segoe UI", 9.5f) };
+            var copy = new RoundButton { Text = "Copy all", BackColor = Hover, AutoSize = true, Font = new Font("Segoe UI", 9f) };
+            copy.Click += delegate { if (box.TextLength > 0) Clipboard.SetText(box.Text); };
+            bar.Controls.Add(follow); bar.Controls.Add(copy);
+            Controls.Add(box); Controls.Add(bar);
+
+            bool reading = false;
+            string last = null;
+            Action refresh = delegate
+            {
+                if (reading || !IsHandleCreated || (!follow.Checked && last != null)) return;
+                reading = true;
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    string text;
+                    try { text = read(); } catch (Exception ex) { text = "Could not read the log: " + ex.Message; }
+                    text = Regex.Replace(text ?? "", @"\x1B\[[0-9;?]*[A-Za-z]", "").Replace("\r", "").Replace("\n", "\r\n");
+                    if (text.Trim().Length == 0) text = "Nothing logged yet.";
+                    try
+                    {
+                        BeginInvoke((Action)delegate
+                        {
+                            reading = false;
+                            if (text == last || (!follow.Checked && last != null)) return;
+                            last = text;
+                            box.Text = text;
+                            box.SelectionStart = box.TextLength; box.ScrollToCaret();
+                        });
+                    }
+                    catch { reading = false; }
+                });
+            };
+            var timer = new System.Windows.Forms.Timer { Interval = 2000 };
+            timer.Tick += delegate { refresh(); };
+            Shown += delegate { int dark = 1; DwmSetWindowAttribute(Handle, 20, ref dark, 4); refresh(); timer.Start(); };
+            FormClosed += delegate { timer.Dispose(); };
+        }
+    }
+
+    static string Tail(string path)
+    {
+        if (!File.Exists(path)) return "";
+        using (var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        {
+            f.Seek(Math.Max(0, f.Length - 150000), SeekOrigin.Begin);
+            return new StreamReader(f).ReadToEnd();
+        }
+    }
+
+    // ---------- Ajax model setup ----------
+    const string HubRepo = "pewdsiepie/Ajax-9B-GGUF";
+
+    const string RegisterScript = @"import sys
+sys.path.insert(0, '.')
+from core.database import init_db
+from routes.cookbook_helpers import ServeRequest
+from routes.cookbook.endpoint_registration import _auto_register_llm_endpoint
+port, remote = sys.argv[1], (sys.argv[2] if len(sys.argv) > 2 else None)
+req = ServeRequest(repo_id='pewdsiepie/Ajax-9B-GGUF', cmd='llama-server --alias Ajax --port ' + port)
+init_db()
+print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
+";
+
+    static string FindLlama()
+    {
+        foreach (string folder in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+            try { if (folder.Trim() != "" && File.Exists(Path.Combine(folder.Trim(), "llama-server.exe"))) return Path.Combine(folder.Trim(), "llama-server.exe"); }
+            catch { }
+        string winget = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft\\WinGet");
+        string link = Path.Combine(winget, "Links\\llama-server.exe");
+        if (File.Exists(link)) return link;
+        string packages = Path.Combine(winget, "Packages");
+        if (Directory.Exists(packages))
+            foreach (string d in Directory.GetDirectories(packages, "ggml.llamacpp*"))
+                if (File.Exists(Path.Combine(d, "llama-server.exe"))) return Path.Combine(d, "llama-server.exe");
+        return null;
+    }
+
+    static int FreePort()
+    {
+        for (int p = 8080; p < 8100; p++)
+            try { var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, p); l.Start(); l.Stop(); return p; }
+            catch { }
+        return 8080;
+    }
+
+    static HttpWebRequest Web(string url, string token)
+    {
+        var r = (HttpWebRequest)WebRequest.Create(url);
+        r.UserAgent = "OdysseusTray";
+        r.ReadWriteTimeout = 60000;
+        if (token != null) r.Headers["Authorization"] = "Bearer " + token;
+        return r;
+    }
+
+    // Downloads one file; continues a partial download if one exists.
+    static void Download(string url, string path, string token, Action<long, long> progress, Func<bool> cancelled)
+    {
+        if (File.Exists(path)) return;
+        string part = path + ".part";
+        long have = File.Exists(part) ? new FileInfo(part).Length : 0;
+        var request = Web(url, token);
+        if (have > 0) request.AddRange(have);
+        HttpWebResponse answer;
+        try { answer = (HttpWebResponse)request.GetResponse(); }
+        catch (WebException ex)
+        {
+            var reply = ex.Response as HttpWebResponse;
+            if (have == 0 || reply == null || (int)reply.StatusCode != 416) throw;
+            File.Delete(part); // the saved piece does not fit the file; start over
+            Download(url, path, token, progress, cancelled);
+            return;
+        }
+        using (var response = answer)
+        {
+            if (response.StatusCode != HttpStatusCode.PartialContent) have = 0;
+            long total = response.ContentLength + have, done = have;
+            using (var from = response.GetResponseStream())
+            using (var to = new FileStream(part, have > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write))
+            {
+                var buffer = new byte[1 << 20];
+                int n;
+                while ((n = from.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    if (cancelled()) throw new OperationCanceledException();
+                    to.Write(buffer, 0, n);
+                    done += n;
+                    progress(done, total);
+                }
+            }
+            if (response.ContentLength >= 0 && done != total) throw new IOException("The download stopped early. Press Download again to continue.");
+        }
+        File.Move(part, path);
+    }
+
+    public class ModelSetup : Form
+    {
+        readonly RadioButton small, large;
+        readonly ComboBox memory;
+        readonly Label state;
+        readonly ProgressBar bar;
+        readonly Button go, later;
+        volatile bool cancel, working;
+
+        public ModelSetup(Action done)
+        {
+            float k;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
+            Text = "Get the Ajax model";
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false; MinimizeBox = true;
+            StartPosition = FormStartPosition.CenterScreen;
+            BackColor = Back; ForeColor = Fore;
+            Font = new Font("Segoe UI", 10f);
+            AutoScaleMode = AutoScaleMode.None;
+            ClientSize = new Size((int)(470 * k), (int)(420 * k));
+            Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
+            {
+                c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
+                Controls.Add(c);
+            };
+            put(new Label { Text = "Get the Ajax model", Font = new Font("Segoe UI", 16f, FontStyle.Bold) }, 24, 14, 420, 34);
+            put(new Label { Text = "The model is the AI that answers you. It runs on your own graphics card. This downloads it once from Hugging Face.", ForeColor = Dim }, 24, 52, 422, 44);
+            small = new RadioButton { Text = "Standard, about 7 GB (choose this if unsure)", Checked = true };
+            large = new RadioButton { Text = "Higher quality, about 11 GB (needs more graphics memory)" };
+            put(small, 26, 104, 430, 26);
+            put(large, 26, 132, 430, 26);
+            put(new Label { Text = "How much can it remember in one chat?" }, 24, 172, 420, 22);
+            memory = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Hover, ForeColor = Fore };
+            memory.Items.Add("Long chats (recommended by the model's makers)");
+            memory.Items.Add("Shorter chats, uses less graphics memory");
+            memory.SelectedIndex = 0;
+            put(memory, 26, 198, 420, 28);
+            put(new Label { Text = "If the model fails to start, run this again and pick shorter chats.", ForeColor = Dim }, 24, 230, 430, 22);
+            bar = new ProgressBar { Maximum = 1000 };
+            put(bar, 26, 272, 420, 16);
+            state = new Label { Text = "Ready. Press Download to begin." };
+            put(state, 24, 296, 428, 52);
+            go = new RoundButton { Text = "Download", BackColor = Accent, ForeColor = Back };
+            later = new RoundButton { Text = "Not now", BackColor = Hover };
+            put(go, 232, 366, 110, 34);
+            put(later, 352, 366, 94, 34);
+            later.Click += delegate { Close(); };
+            FormClosing += delegate { cancel = true; };
+            Shown += delegate { int dark = 1; DwmSetWindowAttribute(Handle, 20, ref dark, 4); };
+            go.Click += delegate
+            {
+                if (working) return;
+                if (Running().Count > 0 || ContainerModels().Count > 0)
+                {
+                    Box.Show("A model is running. Right-click the tray icon, choose Stop model, then press Download again.", "Odysseus Tray");
+                    return;
+                }
+                string llama = FindLlama();
+                if (llama == null)
+                {
+                    if (Box.Show("One free program is needed to run the model: llama.cpp.\n\nInstall it now? A black window opens. Type Y there if it asks you to agree, and wait until it closes.",
+                            "Odysseus Tray", MessageBoxButtons.YesNo, "Install llama.cpp", "Cancel") != DialogResult.Yes) return;
+                }
+                working = true; cancel = false;
+                go.Enabled = small.Enabled = large.Enabled = memory.Enabled = false;
+                later.Text = "Cancel";
+                bool q8 = large.Checked;
+                int ctx = memory.SelectedIndex == 0 ? 65536 : 32768;
+                var worker = new Thread(delegate() { Work(llama, q8, ctx, done); });
+                worker.IsBackground = true;
+                worker.Start();
+            };
+        }
+
+        void Say(string text, int value)
+        {
+            try { BeginInvoke((Action)delegate { state.Text = text; if (value >= 0) bar.Value = Math.Min(1000, value); }); }
+            catch { }
+        }
+
+        void Work(string llama, bool q8, int ctx, Action done)
+        {
+            try
+            {
+                if (llama == null)
+                {
+                    Say("Installing llama.cpp. Watch the black window...", -1);
+                    using (var w = Process.Start("winget", "install --id ggml.llamacpp -e --source winget")) w.WaitForExit();
+                    llama = FindLlama();
+                    if (llama == null) throw new IOException("llama.cpp is still missing. Restart your PC and try again.");
+                }
+                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072; // TLS 1.2
+                string token = null;
+                string env = Path.Combine(repo, ".env");
+                if (File.Exists(env))
+                    foreach (string line in File.ReadAllLines(env))
+                        if (line.StartsWith("HF_TOKEN=") && line.Length > 12) token = line.Substring(9).Trim().Trim('"');
+                Say("Contacting Hugging Face...", 0);
+                string sha;
+                using (var response = Web("https://huggingface.co/api/models/" + HubRepo, token).GetResponse())
+                {
+                    var m = Regex.Match(new StreamReader(response.GetResponseStream()).ReadToEnd(), "\"sha\":\"([0-9a-f]{40})\"");
+                    if (!m.Success) throw new IOException("Hugging Face gave an unexpected answer. Try again later.");
+                    sha = m.Groups[1].Value;
+                }
+                // The same place Hugging Face tools use, so Odysseus Cookbook sees the files too.
+                string root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache\\huggingface\\hub\\models--pewdsiepie--Ajax-9B-GGUF");
+                string folder = Path.Combine(root, "snapshots\\" + sha);
+                Directory.CreateDirectory(folder);
+                Directory.CreateDirectory(Path.Combine(root, "refs"));
+                File.WriteAllText(Path.Combine(root, "refs\\main"), sha);
+                string model = q8 ? "ajax-base-Q8_0.gguf" : "ajax-base-Q4_K_M.gguf";
+                string[] files = { model, "ajax-adapter-f32.gguf", "mmproj-ajax-f16.gguf" };
+                double need = (q8 ? 11.1 : 7.1) * 1e9;
+                if (!File.Exists(Path.Combine(folder, model)) && new DriveInfo(Path.GetPathRoot(folder)).AvailableFreeSpace < need + 2e9)
+                    throw new IOException("Not enough free disk space. Free up at least " + (q8 ? "13" : "9") + " GB and try again.");
+                for (int i = 0; i < files.Length; i++)
+                {
+                    int part = i + 1;
+                    int shown = -1;
+                    Download("https://huggingface.co/" + HubRepo + "/resolve/" + sha + "/" + files[i], Path.Combine(folder, files[i]), token,
+                        delegate(long got, long total)
+                        {
+                            int v = total > 0 ? (int)(got * 1000 / total) : 0;
+                            if (v == shown) return;
+                            shown = v;
+                            Say("Downloading part " + part + " of 3: " + (got / 1e9).ToString("0.00") + " of " + (total / 1e9).ToString("0.00") + " GB", v);
+                        }, delegate { return cancel; });
+                }
+
+                Say("Saving the start settings...", 1000);
+                int port = FreePort();
+                string f = folder + "\\";
+                string args = "--model \"" + f + model + "\" --lora \"" + f + "ajax-adapter-f32.gguf\" --slot-save-path \"" + folder + "\"" +
+                    " --mmproj \"" + f + "mmproj-ajax-f16.gguf\" --image-max-tokens 1024 --jinja --host 127.0.0.1 --port " + port +
+                    " -ngl 99 -c " + ctx + " --temp 1.0 --spec-type draft-mtp --spec-draft-n-max 3 --alias Ajax";
+                File.WriteAllText(Path.Combine(appDir, "tray-model.txt"), llama + "\t" + args + "\r\n");
+                File.Delete(Path.Combine(appDir, "docker-model-user.txt"));
+
+                Say("Adding the model to Odysseus...", 1000);
+                int code;
+                string result = "";
+                if (docker)
+                {
+                    FindContainer();
+                    if (container != "")
+                    {
+                        string user = Docker("exec " + container + " sh -c \"echo ${PUID:-1000}:${PGID:-1000}\"", null, 15000);
+                        result = Docker("exec -i -w /app -u " + user + " " + container + " python - " + port + " host.docker.internal", RegisterScript, 120000);
+                    }
+                }
+                else result = Run(Path.Combine(repo, "venv\\Scripts\\python.exe"), "- " + port, repo, RegisterScript, 120000, out code);
+                string message = result.Contains("REGISTERED")
+                    ? "All done. Right-click the tray icon and choose Start model, then pick Ajax in Odysseus."
+                    : "Downloaded, but it could not be added automatically. In Odysseus, add a model endpoint with this address: http://" +
+                      (docker ? "host.docker.internal" : "localhost") + ":" + port + "/v1";
+                BeginInvoke((Action)delegate
+                {
+                    state.Text = message; later.Text = "Close"; working = false;
+                    Box.Show(message, "Odysseus Tray");
+                    if (done != null) done();
+                });
+            }
+            catch (OperationCanceledException) { working = false; }
+            catch (Exception ex)
+            {
+                working = false;
+                try
+                {
+                    BeginInvoke((Action)delegate
+                    {
+                        state.Text = "Problem: " + ex.Message;
+                        go.Enabled = small.Enabled = large.Enabled = memory.Enabled = true;
+                        later.Text = "Close";
+                    });
+                }
+                catch { }
+            }
+        }
+    }
+
+    // ---------- removing everything ----------
+    static bool LooksLikeOdysseus(string dir)
+    {
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return false;
+        string full = Path.GetFullPath(dir).TrimEnd('\\');
+        if (full.Length <= 3 || string.Equals(full, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), StringComparison.OrdinalIgnoreCase)) return false;
+        return File.Exists(Path.Combine(full, "app.py")) &&
+            (File.Exists(Path.Combine(full, "launch-windows.ps1")) || File.Exists(Path.Combine(full, "docker-compose.yml")));
+    }
+
+    static List<string> AjaxFolders()
+    {
+        var list = new List<string>();
+        string hub = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".cache\\huggingface\\hub");
+        if (Directory.Exists(hub)) list.AddRange(Directory.GetDirectories(hub, "models--pewdsiepie--Ajax*"));
+        return list;
+    }
+
+    static void RemoveFolder(string path, List<string> left)
+    {
+        if (!Directory.Exists(path)) return;
+        int code;
+        Run("cmd.exe", "/c rmdir /s /q \"" + path + "\"", Path.GetTempPath(), null, 600000, out code);
+        if (Directory.Exists(path)) left.Add(path);
+    }
+
+    // 0 = cancel, 1 = tray and widget only, 2 = everything
+    public static Form RemoveForm(string folder, out RadioButton all, out CheckBox sure)
+    {
+        float k;
+        using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
+        var form = new Form { Text = "Uninstall", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+            StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = new Font("Segoe UI", 10f), AutoScaleMode = AutoScaleMode.None };
+        form.ClientSize = new Size((int)(500 * k), (int)(400 * k));
+        Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
+        {
+            c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
+            form.Controls.Add(c);
+        };
+        put(new Label { Text = "What do you want to remove?", Font = new Font("Segoe UI", 15f, FontStyle.Bold) }, 24, 16, 460, 32);
+        var only = new RadioButton { Text = "Only the tray icon and widget (recommended)", Checked = true };
+        put(only, 26, 62, 460, 26);
+        put(new Label { Text = "Odysseus keeps working. Your chats and models stay.", ForeColor = Dim }, 46, 90, 440, 22);
+        var everything = new RadioButton { Text = "Everything, including Odysseus", Enabled = folder != null };
+        put(everything, 26, 126, 460, 26);
+        put(new Label { Text = folder == null ? "No Odysseus folder was found." :
+            "Permanently deletes your chats, account, settings and the Ajax model, and this folder:\n" + folder +
+            "\nWith Docker, its containers, images and stored data go too.\nGit, Python, Docker and llama.cpp stay installed.", ForeColor = Dim }, 46, 154, 440, 100);
+        var agree = new CheckBox { Text = "I understand this cannot be undone", Enabled = false };
+        put(agree, 46, 262, 440, 26);
+        var go = new RoundButton { Text = "Uninstall", DialogResult = DialogResult.OK, BackColor = Accent, ForeColor = Back };
+        var cancel = new RoundButton { Text = "Cancel", DialogResult = DialogResult.Cancel, BackColor = Hover };
+        put(go, 262, 344, 110, 34);
+        put(cancel, 382, 344, 94, 34);
+        form.CancelButton = cancel;
+        everything.CheckedChanged += delegate { agree.Enabled = everything.Checked; agree.Checked = false; go.Enabled = !everything.Checked; };
+        agree.CheckedChanged += delegate { go.Enabled = !everything.Checked || agree.Checked; };
+        all = everything; sure = agree;
+        return form;
+    }
+
+    // Returns false when nothing may be deleted.
+    static bool RemoveOdysseus(bool wasDocker, List<string> left)
+    {
+        bool usesDocker = false;
+        int ready;
+        Run("docker", "info", null, null, 30000, out ready);
+        if (wasDocker && ready != 0)
+        {
+            Box.Show("Docker is not running. Start Docker Desktop, then run the uninstaller again. Nothing of Odysseus was deleted.", "Uninstall");
+            return false;
+        }
+        foreach (string line in Docker(FindArgs, null, 20000).Split('\n'))
+        {
+            var f = line.Split('|');
+            if (f.Length >= 3 && f[2] != "" && string.Equals(Path.GetFullPath(f[2]), Path.GetFullPath(repo), StringComparison.OrdinalIgnoreCase)) usesDocker = true;
+        }
+        if (usesDocker)
+        {
+            int code;
+            Run("docker", "compose down --volumes --rmi all", repo, null, 600000, out code);
+            if (code != 0) { Box.Show("Docker could not remove Odysseus. Start Docker Desktop and run the uninstaller again. Nothing else was deleted.", "Uninstall"); return false; }
+        }
+        string prefix = Path.GetFullPath(repo).TrimEnd('\\') + "\\";
+        using (var search = new ManagementObjectSearcher("SELECT ProcessId, Name, CommandLine, ExecutablePath FROM Win32_Process"))
+            foreach (ManagementObject o in search.Get())
+            {
+                string name = (o["Name"] as string ?? "").ToLowerInvariant();
+                if (name != "python.exe" && name != "pythonw.exe" && name != "chroma.exe" && name != "llama-server.exe") continue;
+                string text = (o["ExecutablePath"] as string ?? "") + " " + (o["CommandLine"] as string ?? "");
+                if (text.IndexOf(prefix, StringComparison.OrdinalIgnoreCase) < 0 && text.IndexOf("models--pewdsiepie--Ajax", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                try { var p = Process.GetProcessById(Convert.ToInt32(o["ProcessId"])); p.Kill(); p.WaitForExit(5000); } catch { }
+            }
+        Thread.Sleep(1500);
+        RemoveFolder(repo, left);
+        foreach (string d in AjaxFolders()) RemoveFolder(d, left);
+        RemoveFolder(Path.Combine(Path.GetTempPath(), "odysseus-tmux"), left);
+        try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Start Odysseus.cmd")); } catch { }
+        return true;
+    }
+
+    // ---------- rounded buttons and message boxes ----------
+    class RoundButton : Button
+    {
+        bool over;
+        public RoundButton()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+        protected override void OnMouseEnter(EventArgs e) { over = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { over = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Parent == null ? Back : Parent.BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color fill = !Enabled ? Hover : over ? ControlPaint.Light(BackColor, 0.15f) : BackColor;
+            var area = new RectangleF(0.5f, 0.5f, Width - 2, Height - 2);
+            using (var path = Round(area, 6 * g.DpiX / 96f))
+            {
+                using (var brush = new SolidBrush(fill)) g.FillPath(brush, path);
+                if (Focused && ShowFocusCues) using (var pen = new Pen(Fore)) g.DrawPath(pen, path);
+            }
+            TextRenderer.DrawText(g, Text, Font, ClientRectangle, Enabled ? ForeColor : Dim,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        }
+    }
+
+    static class Box
+    {
+        public static DialogResult Show(string text, string title) { return Show(text, title, MessageBoxButtons.OK); }
+
+        public static DialogResult Show(string text, string title, MessageBoxButtons buttons, params string[] labels)
+        {
+            using (var form = Make(text, title, buttons, labels)) return form.ShowDialog();
+        }
+
+        public static Form Make(string text, string title, MessageBoxButtons buttons, params string[] labels)
+        {
+            float k;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
+            var form = new Form { Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+                StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = new Font("Segoe UI", 10f),
+                AutoScaleMode = AutoScaleMode.None, TopMost = true };
+            var label = new Label { Text = text, AutoSize = true, MaximumSize = new Size((int)(420 * k), 0), Location = new Point((int)(24 * k), (int)(22 * k)) };
+            form.Controls.Add(label);
+            int height = label.PreferredHeight;
+            form.ClientSize = new Size((int)(468 * k), height + (int)(100 * k));
+            string[] names = buttons == MessageBoxButtons.OK ? new string[] { "OK" }
+                : buttons == MessageBoxButtons.YesNo ? new string[] { "Yes", "No" } : new string[] { "Yes", "No", "Cancel" };
+            DialogResult[] results = buttons == MessageBoxButtons.OK ? new DialogResult[] { DialogResult.OK }
+                : new DialogResult[] { DialogResult.Yes, DialogResult.No, DialogResult.Cancel };
+            if (labels != null && labels.Length == names.Length) names = labels;
+            // Right to left, each button as wide as its label needs.
+            int right = form.ClientSize.Width - (int)(24 * k);
+            for (int i = names.Length - 1; i >= 0; i--)
+            {
+                int width = Math.Max((int)(94 * k), TextRenderer.MeasureText(names[i], form.Font).Width + (int)(30 * k));
+                var b = new RoundButton { Text = names[i], DialogResult = results[i], BackColor = i == 0 ? Accent : Hover, ForeColor = i == 0 ? Back : Fore };
+                b.SetBounds(right - width, form.ClientSize.Height - (int)(54 * k), width, (int)(34 * k));
+                right -= width + (int)(8 * k);
+                form.Controls.Add(b);
+                if (i == 0) form.AcceptButton = b;
+                if (i == names.Length - 1) form.CancelButton = b;
+            }
+            form.Shown += delegate { int dark = 1; DwmSetWindowAttribute(form.Handle, 20, ref dark, 4); };
+            return form;
+        }
+    }
+
+    // ---------- settings window ----------
+    static Dictionary<string, int> ReadSettings(string file)
+    {
+        var all = new Dictionary<string, int>();
+        if (File.Exists(file))
+            foreach (string line in File.ReadAllLines(file))
+            {
+                var part = line.Split('=');
+                int v;
+                if (part.Length == 2 && int.TryParse(part[1], out v)) all[part[0]] = v;
+            }
+        return all;
+    }
+
+    static void WriteSettings(string file, Dictionary<string, int> all)
+    {
+        var lines = new List<string>();
+        foreach (var pair in all) lines.Add(pair.Key + "=" + pair.Value);
+        try { File.WriteAllLines(file, lines.ToArray()); } catch { }
+    }
+
+    // OK saves, Abort means the Uninstall button.
+    public static Form SettingsForm(bool setup, Dictionary<string, int> values, out CheckBox[] boxes)
+    {
+        float k;
+        using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
+        var form = new Form { Text = setup ? "Odysseus Tray Setup" : "Settings", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+            StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = new Font("Segoe UI", 10f), AutoScaleMode = AutoScaleMode.None };
+        form.ClientSize = new Size((int)(460 * k), (int)(376 * k));
+        Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
+        {
+            c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
+            form.Controls.Add(c);
+        };
+        string installed = null;
+        using (var key = Registry.CurrentUser.OpenSubKey(UninstallKey)) if (key != null) installed = key.GetValue("DisplayVersion") as string;
+        bool newer = installed != Version;
+        put(new Label { Text = !setup ? "Settings" : newer ? "Update Odysseus Tray" : "Reinstall or change settings", Font = new Font("Segoe UI", 16f, FontStyle.Bold) }, 24, 16, 420, 34);
+        put(new Label { Text = !setup ? "Choose how the tray app behaves, then press Save." : newer ? "Check your settings, then press Update." : "You already have this version. Reinstalling repairs it.", ForeColor = Dim }, 24, 56, 420, 24);
+        string[] names = { "Open when Windows starts", "Show the panel on the desktop", "Use the small panel", "Keep the panel above other windows",
+            "Shortcut on the desktop", "Shortcut in the Start menu" };
+        bool[] on = { StartsWithWindows(), Setting(values, "widget", 1) == 1, Setting(values, "compact", 0) == 1, Setting(values, "top", 0) == 1,
+            File.Exists(LinkPath(Environment.SpecialFolder.DesktopDirectory, "Odysseus Tray")), File.Exists(LinkPath(Environment.SpecialFolder.Programs, "Odysseus Tray")) };
+        boxes = new CheckBox[names.Length];
+        for (int i = 0; i < names.Length; i++)
+        {
+            boxes[i] = new CheckBox { Text = names[i], Checked = on[i] };
+            put(boxes[i], 26, 94 + i * 32, 420, 28);
+        }
+        put(new Label { Text = "Version " + Version, ForeColor = Dim, Font = new Font("Segoe UI", 8.5f) }, 25, 290, 200, 20);
+        var remove = new RoundButton { Text = "Uninstall...", DialogResult = DialogResult.Abort, BackColor = Hover };
+        var go = new RoundButton { Text = !setup ? "Save" : newer ? "Update" : "Reinstall", DialogResult = DialogResult.OK, BackColor = Accent, ForeColor = Back };
+        var cancel = new RoundButton { Text = "Cancel", DialogResult = DialogResult.Cancel, BackColor = Hover };
+        put(remove, 24, 320, 110, 34);
+        put(go, 232, 320, 104, 34);
+        put(cancel, 342, 320, 94, 34);
+        form.AcceptButton = go; form.CancelButton = cancel;
+        form.Shown += delegate { int dark = 1; DwmSetWindowAttribute(form.Handle, 20, ref dark, 4); };
+        return form;
+    }
+
+    static void ApplySettings(string target, CheckBox[] boxes, Dictionary<string, int> values)
+    {
+        using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+        {
+            if (boxes[0].Checked) k.SetValue("OdysseusTray", "\"" + target + "\" --startup");
+            else k.DeleteValue("OdysseusTray", false);
+        }
+        values["widget"] = boxes[1].Checked ? 1 : 0;
+        values["compact"] = boxes[2].Checked ? 1 : 0;
+        values["top"] = boxes[3].Checked ? 1 : 0;
+        Environment.SpecialFolder[] folders = { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.Programs };
+        for (int i = 0; i < 2; i++)
+        {
+            string link = LinkPath(folders[i], "Odysseus Tray");
+            if (boxes[4 + i].Checked) MakeShortcut(link, target);
+            else File.Delete(link);
+        }
+    }
+
+    // Run by setup when the app is already installed. Exit code 10 tells setup to update.
+    static void Maintain(string target)
+    {
+        string file = Path.Combine(appDir, "tray-settings.txt");
+        var values = ReadSettings(file);
+        CheckBox[] boxes;
+        using (var form = SettingsForm(true, values, out boxes))
+        {
+            var answer = form.ShowDialog();
+            if (answer == DialogResult.Abort) { Uninstall(target); return; }
+            if (answer != DialogResult.OK) return;
+            CloseOthers();
+            values = ReadSettings(file);
+            ApplySettings(target, boxes, values);
+            WriteSettings(file, values);
+        }
+        Environment.Exit(10);
+    }
+
+    // ---------- installer and uninstaller ----------
+    const string Version = "0.1.4";
+    const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\OdysseusTray";
+
+    static string LinkPath(Environment.SpecialFolder folder, string name)
+    {
+        return Path.Combine(Environment.GetFolderPath(folder), name + ".lnk");
+    }
+
+    static object Link(string path)
+    {
+        var type = Type.GetTypeFromProgID("WScript.Shell");
+        object shell = Activator.CreateInstance(type);
+        return type.InvokeMember("CreateShortcut", BindingFlags.InvokeMethod, null, shell, new object[] { path });
+    }
+
+    static void MakeShortcut(string path, string target)
+    {
+        object link = Link(path);
+        var kind = link.GetType();
+        kind.InvokeMember("TargetPath", BindingFlags.SetProperty, null, link, new object[] { target });
+        kind.InvokeMember("WorkingDirectory", BindingFlags.SetProperty, null, link, new object[] { Path.GetDirectoryName(target) });
+        kind.InvokeMember("Save", BindingFlags.InvokeMethod, null, link, null);
+    }
+
+    // Earlier versions made "Odysseus.lnk". Delete it only if it points at this tray app.
+    static void RemoveOldShortcut(string target, string oldExe)
+    {
+        string path = LinkPath(Environment.SpecialFolder.DesktopDirectory, "Odysseus");
+        if (!File.Exists(path)) return;
+        object link = Link(path);
+        string to = (string)link.GetType().InvokeMember("TargetPath", BindingFlags.GetProperty, null, link, null);
+        if (string.Equals(to, target, StringComparison.OrdinalIgnoreCase) || string.Equals(to, oldExe, StringComparison.OrdinalIgnoreCase))
+            File.Delete(path);
+    }
+
+    static void CloseOthers()
+    {
+        string oldExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "odysseus\\Odysseus.exe");
+        int self = Process.GetCurrentProcess().Id;
+        foreach (var p in Process.GetProcesses())
+            try
+            {
+                if (p.Id == self) continue;
+                if (p.ProcessName == "OdysseusTray" ||
+                    (p.ProcessName == "Odysseus" && string.Equals(p.MainModule.FileName, oldExe, StringComparison.OrdinalIgnoreCase)))
+                { p.Kill(); p.WaitForExit(5000); }
+            }
+            catch { }
+        Thread.Sleep(2000);
+    }
+
+    public static Form SetupForm(out CheckBox[] boxes)
+    {
+        float k;
+        using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
+        var form = new Form();
+        form.Text = "Odysseus Tray Setup";
+        form.FormBorderStyle = FormBorderStyle.FixedDialog;
+        form.MaximizeBox = false; form.MinimizeBox = false;
+        form.StartPosition = FormStartPosition.CenterScreen;
+        form.BackColor = Back; form.ForeColor = Fore;
+        form.Font = new Font("Segoe UI", 10f);
+        form.AutoScaleMode = AutoScaleMode.None;
+        form.ClientSize = new Size((int)(420 * k), (int)(310 * k));
+        Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
+        {
+            c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
+            form.Controls.Add(c);
+        };
+        var title = new Label { Text = "Odysseus Tray", Font = new Font("Segoe UI", 17f, FontStyle.Bold) };
+        put(title, 24, 16, 380, 36);
+        var about = new Label { Text = "Adds a small icon next to the clock and a panel on your desktop to control Odysseus. Your chats and models are not changed.", ForeColor = Dim };
+        put(about, 24, 58, 372, 44);
+        string[] names = { "Put a shortcut on the desktop", "Add it to the Start menu", "Open it when Windows starts", "Show the panel on the desktop" };
+        boxes = new CheckBox[names.Length];
+        for (int i = 0; i < names.Length; i++)
+        {
+            boxes[i] = new CheckBox { Text = names[i], Checked = i != 2 };
+            put(boxes[i], 26, 112 + i * 30, 370, 26);
+        }
+        var install = new RoundButton { Text = "Install", DialogResult = DialogResult.OK, BackColor = Accent, ForeColor = Back };
+        var cancel = new RoundButton { Text = "Cancel", DialogResult = DialogResult.Cancel, BackColor = Hover };
+        put(install, 192, 256, 100, 34);
+        put(cancel, 302, 256, 94, 34);
+        form.AcceptButton = install; form.CancelButton = cancel;
+        return form;
+    }
+
+    static void InstallApp(string target)
+    {
+        CheckBox[] boxes;
+        using (var form = SetupForm(out boxes))
+        {
+            if (form.ShowDialog() != DialogResult.OK) return;
+        }
+        if (Locate(true) == null) return;
+        CloseOthers();
+        File.Copy(Application.ExecutablePath, target, true);
+
+        string desktop = LinkPath(Environment.SpecialFolder.DesktopDirectory, "Odysseus Tray");
+        string menu = LinkPath(Environment.SpecialFolder.Programs, "Odysseus Tray");
+        string oldExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "odysseus\\Odysseus.exe");
+        RemoveOldShortcut(target, oldExe);
+        if (boxes[0].Checked) MakeShortcut(desktop, target); else File.Delete(desktop);
+        if (boxes[1].Checked) MakeShortcut(menu, target); else File.Delete(menu);
+
+        using (var run = Registry.CurrentUser.CreateSubKey(RunKey))
+        {
+            var old = run.GetValue("Odysseus") as string;
+            if (old != null && old.IndexOf(oldExe, StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                run.DeleteValue("Odysseus", false);
+                try { File.Delete(oldExe); } catch { }
+            }
+            if (boxes[2].Checked) run.SetValue("OdysseusTray", "\"" + target + "\" --startup");
+            else run.DeleteValue("OdysseusTray", false);
+        }
+
+        string settings = Path.Combine(appDir, "tray-settings.txt");
+        var lines = new List<string>();
+        if (File.Exists(settings))
+            foreach (string line in File.ReadAllLines(settings))
+                if (!line.StartsWith("widget=")) lines.Add(line);
+        lines.Add("widget=" + (boxes[3].Checked ? "1" : "0"));
+        File.WriteAllLines(settings, lines.ToArray());
+
+        using (var k = Registry.CurrentUser.CreateSubKey(UninstallKey))
+        {
+            k.SetValue("DisplayName", "Odysseus Tray");
+            k.SetValue("DisplayVersion", Version);
+            k.SetValue("Publisher", "Odysseus Tray contributors");
+            k.SetValue("DisplayIcon", target);
+            k.SetValue("InstallLocation", appDir);
+            k.SetValue("UninstallString", "\"" + target + "\" --uninstall");
+            k.SetValue("NoModify", 1, RegistryValueKind.DWord);
+            k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+        }
+        Process.Start(target);
+    }
+
+    static void Uninstall(string target)
+    {
+        string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        string config = Path.Combine(appDir, "install.txt");
+        repo = Path.Combine(user, "odysseus");
+        bool wasDocker = false;
+        if (File.Exists(config))
+        {
+            var saved = File.ReadAllText(config).Trim().Split('|');
+            if (saved.Length == 2) { wasDocker = saved[0] == "docker"; repo = saved[1]; }
+        }
+        bool everything;
+        RadioButton all; CheckBox sure;
+        using (var form = RemoveForm(LooksLikeOdysseus(repo) ? repo : null, out all, out sure))
+        {
+            if (form.ShowDialog() != DialogResult.OK) return;
+            everything = all.Checked && sure.Checked;
+        }
+        CloseOthers();
+        var left = new List<string>();
+        if (everything && !RemoveOdysseus(wasDocker, left)) return;
+
+        // Saved model settings inside Docker can contain tokens.
+        if (wasDocker && !everything)
+        {
+            FindContainer();
+            if (container != "") Docker("exec " + container + " rm -rf /app/data/tray-model", null, 20000);
+        }
+        try
+        {
+            string saved = Path.Combine(repo, "data\\tray-model");
+            if (Directory.Exists(saved)) Directory.Delete(saved, true);
+        }
+        catch { left.Add(Path.Combine(repo, "data\\tray-model")); }
+
+        // Only files this app created are deleted from the Odysseus folder.
+        foreach (string name in new string[] { "launch-tray.ps1", "tray.log", "tray-model.log", "tray-model.txt", "tray-settings.txt", "tray-nobrowser" })
+            try { if (File.Exists(Path.Combine(repo, name))) File.Delete(Path.Combine(repo, name)); } catch { left.Add(Path.Combine(repo, name)); }
+
+        try
+        {
+            RemoveOldShortcut(target, Path.Combine(user, "odysseus\\Odysseus.exe"));
+            File.Delete(LinkPath(Environment.SpecialFolder.DesktopDirectory, "Odysseus Tray"));
+            File.Delete(LinkPath(Environment.SpecialFolder.Programs, "Odysseus Tray"));
+        }
+        catch { left.Add("a shortcut"); }
+        using (var run = Registry.CurrentUser.OpenSubKey(RunKey, true)) if (run != null) run.DeleteValue("OdysseusTray", false);
+        Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);
+
+        Box.Show((everything ? "Odysseus and the tray were removed." : "The tray and widget were removed. Odysseus is still installed.") + (left.Count > 0 ? "\n\nDelete these by hand:\n" + string.Join("\n", left.ToArray()) : ""),
+            "Odysseus Tray");
+
+        // A running program cannot delete itself, so a hidden command does it after exit.
+        var clean = new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 4 >nul & rmdir /s /q \"" + appDir + "\"");
+        clean.UseShellExecute = false; clean.CreateNoWindow = true;
+        clean.WorkingDirectory = Path.GetTempPath();
+        Process.Start(clean);
+    }
+
+    [STAThread]
+    static void Main(string[] args)
+    {
+        SetProcessDPIAware();
+        Application.EnableVisualStyles();
+        appDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OdysseusTray");
+        Directory.CreateDirectory(appDir);
+        try { Start(args); }
+        catch (Exception ex)
+        {
+            File.WriteAllText(Path.Combine(appDir, "error.log"), ex.ToString());
+            Box.Show(ex.Message + "\n\nDetails: " + Path.Combine(appDir, "error.log"), "Odysseus Tray could not start");
+        }
+    }
+
+    static void Start(string[] args)
+    {
+        bool startup = args.Length > 0 && args[0] == "--startup";
+        string target = Path.Combine(appDir, "OdysseusTray.exe");
+        if (args.Length > 0 && args[0] == "--uninstall") { Uninstall(target); return; }
+        if (args.Length > 0 && args[0] == "--maintain") { Maintain(target); return; }
+        // Run by setup before it adds anything: Odysseus comes first.
+        if (args.Length > 0 && args[0] == "--prepare") Environment.Exit(Locate(true) == null ? 1 : 0);
+        if (!string.Equals(Application.ExecutablePath, target, StringComparison.OrdinalIgnoreCase)) { InstallApp(target); return; }
+
+        bool first;
+        var mutex = new Mutex(true, "OdysseusTray2", out first);
+        if (!first)
+        {
+            if (!startup) Box.Show("Odysseus Tray is already running. Its icon is next to the clock, possibly under the ^ arrow.", "Odysseus Tray");
+            return;
+        }
+
+        string found = Locate(false);
+        if (found == null) return;
+        docker = found.StartsWith("docker|");
+        repo = found.Substring(found.IndexOf('|') + 1);
+        string dir = appDir;
+        // Carry over what earlier versions saved inside the Odysseus folder.
+        foreach (string name in new string[] { "tray-model.txt", "tray-settings.txt" })
+            if (File.Exists(Path.Combine(repo, name)) && !File.Exists(Path.Combine(dir, name)))
+                File.Copy(Path.Combine(repo, name), Path.Combine(dir, name));
+
+        string logPath = Path.Combine(dir, "tray.log");
+        log = new StreamWriter(new FileStream(logPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite));
+        log.AutoFlush = true;
+
+        // Closing this program also closes every process it started.
+        job = CreateJobObject(IntPtr.Zero, null);
+        var limits = new ExtendedLimits();
+        limits.Basic.Flags = 0x2000;
+        SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(typeof(ExtendedLimits)));
+
+        var icon = new NotifyIcon();
+        icon.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        icon.Text = "Odysseus Tray";
+        icon.Visible = true;
+
+        var marshal = new Control();
+        IntPtr unused = marshal.Handle;
+        Action<string, bool> tell = delegate(string text, bool error)
+        {
+            marshal.BeginInvoke((Action)delegate { icon.ShowBalloonTip(6000, "Odysseus", text, error ? ToolTipIcon.Error : ToolTipIcon.Info); });
+        };
+        bool busy = false;
+        Action<Action> background = delegate(Action work)
+        {
+            if (busy) { tell("Still working on the last step. Try again in a moment.", false); return; }
+            busy = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                try { work(); } catch (Exception ex) { tell(ex.Message, true); }
+                busy = false;
+            });
+        };
+        Action startServer = delegate
+        {
+            ResolveUrl();
+            if (PortOpen() || (server != null && !server.HasExited)) return; // running or starting
+            if (!docker) { StartNativeServer(); return; }
+            string error = StartDocker();
+            if (error != null) tell(error, true);
+            ResolveUrl();
+        };
+
+        string modelFile = Path.Combine(dir, "tray-model.txt");
+        string modelLogPath = Path.Combine(dir, "tray-model.log");
+        var modelLog = TextWriter.Synchronized(new StreamWriter(new FileStream(modelLogPath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { AutoFlush = true });
+        var latest = new Stats();
+        var started = new List<Process>();
+        var menu = new ContextMenuStrip();
+        menu.Renderer = new DarkRenderer();
+        menu.ShowImageMargin = false;
+        menu.ShowCheckMargin = false;
+        menu.BackColor = Back;
+        menu.Font = new Font("Segoe UI", 10f);
+        float scale;
+        using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
+        menu.Padding = new Padding(0, (int)(6 * scale), 0, (int)(6 * scale));
+
+        Func<string, EventHandler, ToolStripMenuItem> add = delegate(string text, EventHandler click)
+        {
+            var item = new ToolStripMenuItem(text, null, click);
+            item.AutoSize = false;
+            item.Size = new Size((int)(250 * scale), (int)(32 * scale));
+            menu.Items.Add(item);
+            return item;
+        };
+
+
+        ModelSetup setup = null;
+        Action askModel = delegate
+        {
+            if (setup == null || setup.IsDisposed)
+            {
+                setup = new ModelSetup(null);
+                setup.Icon = icon.Icon;
+            }
+            setup.Show(); setup.Activate();
+        };
+
+        var status = add("Model stopped", null);
+        status.Enabled = false;
+        menu.Items.Add(new ToolStripSeparator());
+        add("Open Odysseus", delegate { Process.Start(Url); });
+        var serverItem = add("Start server", delegate
+        {
+            bool running = PortOpen() || (server != null && !server.HasExited);
+            background(delegate
+            {
+                if (!running) { tell("Starting the server.", false); startServer(); return; }
+                if (docker) Docker("compose stop", null, 120000); else StopNativeServer();
+                tell("Server stopped.", false);
+            });
+        });
+        var startItem = add("Start model", delegate
+        {
+            background(delegate
+            {
+                string userFile = Path.Combine(dir, "docker-model-user.txt");
+                if (docker && container != "" && File.Exists(userFile))
+                {
+                    tell("Loading the model.", false);
+                    Docker("exec -d -u " + File.ReadAllText(userFile).Trim() + " " + container + " sh /app/data/tray-model/start.sh", null, 20000);
+                    return;
+                }
+                if (Running().Count > 0 || !File.Exists(modelFile)) return;
+                started.Clear();
+                int n = 0;
+                foreach (string line in File.ReadAllLines(modelFile))
+                {
+                    var part = line.Split(new char[] { '\t' }, 2);
+                    if (part.Length != 2) continue;
+                    // llama.cpp may have moved after an update.
+                    string program = File.Exists(part[0]) ? part[0] : (part[0].EndsWith("llama-server.exe", StringComparison.OrdinalIgnoreCase) ? FindLlama() ?? part[0] : part[0]);
+                    var info = new ProcessStartInfo(program, part[1]);
+                    info.WorkingDirectory = repo;
+                    info.UseShellExecute = false; info.CreateNoWindow = true;
+                    info.RedirectStandardOutput = true; info.RedirectStandardError = true;
+                    var p = new Process();
+                    p.StartInfo = info;
+                    DataReceivedEventHandler write = delegate(object o, DataReceivedEventArgs e) { if (e.Data != null) modelLog.WriteLine(e.Data); };
+                    p.OutputDataReceived += write;
+                    p.ErrorDataReceived += write;
+                    p.Start();
+                    AssignProcessToJobObject(job, p.Handle);
+                    p.BeginOutputReadLine();
+                    p.BeginErrorReadLine();
+                    lock (started) started.Add(p);
+                    n++;
+                }
+                if (n > 0) tell("Loading the model.", false);
+            });
+        });
+        var stopItem = add("Stop model", delegate
+        {
+            background(delegate
+            {
+                lock (started) started.Clear();
+                var models = Running();
+                Remember(modelFile, models, true);
+                var inside = ContainerModels();
+                if (inside.Count > 0)
+                {
+                    SaveContainerModels(inside, true);
+                    var ids = new StringBuilder("kill");
+                    foreach (var m in inside) ids.Append(" " + m[0]);
+                    Docker("exec -i -u " + inside[0][1] + " " + container + " sh -s", ids + "\n", 15000);
+                }
+                foreach (var m in models)
+                    try { var p = Process.GetProcessById(m.Pid); p.Kill(); p.WaitForExit(5000); } catch { }
+                tell("Model stopped.", false);
+            });
+        });
+        menu.Items.Add(new ToolStripSeparator());
+        string settingsFile = Path.Combine(dir, "tray-settings.txt");
+        var settings = ReadSettings(settingsFile);
+        Action save = delegate { WriteSettings(settingsFile, settings); };
+
+        Widget widget = null;
+        var marshalUi = new Control();
+        IntPtr uiHandle = marshalUi.Handle;
+        Action showWidget = null;
+        showWidget = delegate
+        {
+            if (widget != null) { widget.Close(); widget.Dispose(); widget = null; }
+            if (Setting(settings, "widget", 1) == 0) return;
+            widget = new Widget(scale, Setting(settings, "top", 0) == 1, Setting(settings, "compact", 0) == 1);
+            widget.Toggle = delegate
+            {
+                settings["compact"] = 1 - Setting(settings, "compact", 0); save();
+                // Rebuild after this click has finished.
+                marshalUi.BeginInvoke((Action)delegate { showWidget(); });
+            };
+            var area = Screen.PrimaryScreen.WorkingArea;
+            var at = new Point(Setting(settings, "x", area.Right - widget.Width - (int)(16 * scale)),
+                               Setting(settings, "y", area.Top + (int)(16 * scale)));
+            var screen = Screen.FromPoint(at).WorkingArea;
+            at.X = Math.Max(screen.Left, Math.Min(at.X, screen.Right - widget.Width));
+            at.Y = Math.Max(screen.Top, Math.Min(at.Y, screen.Bottom - widget.Height));
+            widget.Location = at;
+            widget.Data = latest;
+            widget.ContextMenuStrip = menu;
+            widget.DoubleClick += delegate { Process.Start(Url); };
+            var shown = widget;
+            widget.MouseUp += delegate { settings["x"] = shown.Left; settings["y"] = shown.Top; save(); };
+            widget.Show();
+        };
+
+        var widgetItem = add("Show widget", delegate
+        {
+            settings["widget"] = 1 - Setting(settings, "widget", 1); save(); showWidget();
+        });
+        var compactItem = add("Small widget", delegate
+        {
+            settings["compact"] = 1 - Setting(settings, "compact", 0); save(); showWidget();
+        });
+        var topItem = add("Keep widget on top", delegate
+        {
+            settings["top"] = 1 - Setting(settings, "top", 0); save(); showWidget();
+        });
+        var startupItem = add("Start with Windows", delegate { SetStartsWithWindows(!StartsWithWindows()); });
+        menu.Items.Add(new ToolStripSeparator());
+        add("Settings...", delegate
+        {
+            CheckBox[] boxes;
+            using (var form = SettingsForm(false, settings, out boxes))
+            {
+                var answer = form.ShowDialog();
+                if (answer == DialogResult.Abort) { Process.Start(target, "--uninstall"); return; }
+                if (answer != DialogResult.OK) return;
+                ApplySettings(target, boxes, settings); save(); showWidget();
+            }
+        });
+        add("Download the Ajax model...", delegate { askModel(); });
+        add("Show server log", delegate
+        {
+            if (docker) LogWindow.Open("Server log", delegate { return Docker("compose logs --no-color --tail 500 odysseus", null, 30000); });
+            else LogWindow.Open("Server log", delegate { return Tail(logPath); });
+        });
+        add("Show model log", delegate
+        {
+            LogWindow.Open("Model log", delegate
+            {
+                string text = Tail(modelLogPath);
+                if (docker && container != "")
+                    text += Docker("exec -i " + container + " sh -s", "tail -n 400 /tmp/tray-model.log /tmp/odysseus-tmux/*.log 2>/dev/null\n", 20000);
+                else if (text.Length == 0)
+                {
+                    // Models started from Cookbook log to the temporary folder.
+                    var temp = new DirectoryInfo(Path.Combine(Path.GetTempPath(), "odysseus-tmux"));
+                    FileInfo newest = null;
+                    if (temp.Exists) foreach (var f in temp.GetFiles("serve*.log"))
+                        if (newest == null || f.LastWriteTimeUtc > newest.LastWriteTimeUtc) newest = f;
+                    if (newest != null) text = Tail(newest.FullName);
+                }
+                return text;
+            });
+        });
+        menu.Items.Add(new ToolStripSeparator());
+        add("Find Odysseus again next time", delegate { File.Delete(Path.Combine(dir, "install.txt")); Application.Exit(); });
+        menu.Items.Add(new ToolStripSeparator());
+        add("Exit", delegate { Application.Exit(); });
+
+        menu.Opening += delegate
+        {
+            bool on = latest.ModelOn;
+            bool canStart = File.Exists(modelFile) || (docker && File.Exists(Path.Combine(dir, "docker-model-user.txt")));
+            status.Text = "\u25CF  " + latest.Model;
+            status.Tag = on ? Accent : Dim;
+            serverItem.Text = PortOpen() || (server != null && !server.HasExited) ? "Stop server" : "Start server";
+            startItem.Enabled = !on && canStart;
+            startItem.Text = canStart ? "Start model" : "Start model (download it first)";
+            stopItem.Enabled = on;
+            widgetItem.Tag = Setting(settings, "widget", 1) == 1;
+            compactItem.Tag = Setting(settings, "compact", 0) == 1;
+            topItem.Tag = Setting(settings, "top", 0) == 1;
+            startupItem.Tag = StartsWithWindows();
+        };
+        // Rounded corners on Windows 11.
+        menu.Opened += delegate { int round = 2; DwmSetWindowAttribute(menu.Handle, 33, ref round, 4); };
+
+        icon.ContextMenuStrip = menu;
+        icon.DoubleClick += delegate { Process.Start(Url); };
+        icon.ShowBalloonTip(3000, "Odysseus", "Starting.", ToolTipIcon.Info);
+        background(startServer);
+
+        bool ready = false;
+        var timer = new System.Windows.Forms.Timer();
+        timer.Interval = 2000;
+        timer.Tick += delegate
+        {
+            bool crashed;
+            lock (started)
+            {
+                crashed = started.Exists(delegate(Process p) { return p.HasExited; });
+                if (crashed) started.Clear();
+            }
+            if (crashed) icon.ShowBalloonTip(10000, "The model stopped", "Right-click the icon and choose Show model log. If memory ran out, download the model again and pick shorter chats.", ToolTipIcon.Error);
+            if (!ready && PortOpen())
+            {
+                ready = true;
+                icon.Text = "Odysseus";
+                if (!startup) Process.Start(Url);
+            }
+            else if (!ready && server != null && server.HasExited)
+            {
+                ready = true;
+                icon.ShowBalloonTip(10000, "Odysseus stopped", "Right-click the icon and choose Show server log.", ToolTipIcon.Error);
+            }
+        };
+        timer.Start();
+
+        showWidget();
+        if (!startup && !File.Exists(modelFile) && !File.Exists(Path.Combine(dir, "docker-model-user.txt"))
+            && Setting(settings, "askedModel", 0) == 0 && Running().Count == 0)
+        {
+            settings["askedModel"] = 1; save();
+            askModel();
+        }
+        var poll = new Thread(delegate()
+        {
+            var s = new Stats();
+            for (int n = 0; ; n++)
+            {
+                try
+                {
+                    Collect(dir, s, n % 3 == 0);
+                    var copy = (Stats)s.Copy();
+                    marshal.BeginInvoke((Action)delegate
+                    {
+                        latest = copy;
+                        if (widget != null) { widget.Data = copy; widget.Invalidate(); }
+                    });
+                }
+                catch { }
+                Thread.Sleep(2000);
+            }
+        });
+        poll.IsBackground = true;
+        poll.Start();
+        Application.Run();
+        icon.Visible = false;
+        GC.KeepAlive(mutex);
+        Environment.Exit(0);
+    }
+}
