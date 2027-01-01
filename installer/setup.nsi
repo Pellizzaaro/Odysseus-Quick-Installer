@@ -1,4 +1,4 @@
-; Odysseus Tray setup. Builds the app on this PC with the C# compiler that ships with Windows.
+; Odysseus Quick Installer setup. Builds the app on this PC with the C# compiler that ships with Windows.
 ; Build from the repository root: makensis installer/setup.nsi
 Unicode true
 !include "MUI2.nsh"
@@ -6,23 +6,23 @@ Unicode true
 !include "Sections.nsh"
 Var Update
 
-Name "Odysseus Tray"
-OutFile "..\dist\OdysseusTray-Setup-0.1.4.exe"
+Name "Odysseus Quick Installer"
+OutFile "..\dist\Odysseus-Quick-Installer-0.1.13.exe"
 InstallDir "$LOCALAPPDATA\OdysseusTray"
 RequestExecutionLevel user
 !define MUI_ICON "..\assets\icon.ico"
-!define VERSION "0.1.4"
+!define VERSION "0.1.13"
 !define UNKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\OdysseusTray"
 !define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
-!define MUI_WELCOMEPAGE_TEXT "If Odysseus, your private AI app, is not on this PC yet, setup installs it first. Then it adds:$\r$\n$\r$\n- A small icon next to the clock to start and stop it$\r$\n- A panel on your desktop showing how busy your PC is$\r$\n$\r$\nYour chats and models are not changed. You can remove this at any time.$\r$\n$\r$\nClick Next to continue."
+!define MUI_WELCOMEPAGE_TEXT "If Odysseus, your private AI app, is not on this PC yet, setup installs it first. Then it adds:$\r$\n$\r$\n- An icon next to the clock that starts and stops it$\r$\n- A desktop panel that shows how hard your PC works$\r$\n$\r$\nSetup keeps your chats and models. Remove it whenever you like.$\r$\n$\r$\nClick Next to continue."
 !insertmacro MUI_PAGE_WELCOME
 !define MUI_PAGE_HEADER_SUBTEXT "Tick what you want. If unsure, leave it as it is."
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN "$INSTDIR\OdysseusTray.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Open it now"
-!define MUI_FINISHPAGE_TEXT "Done. Look for the gauge icon next to the clock. If you do not see it, click the small ^ arrow there. Right-click the icon to see what it can do."
+!define MUI_FINISHPAGE_TEXT "Finished. Look for the gauge icon next to the clock. If you do not see it, click the small ^ arrow there. Right-click the icon to see what it can do."
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_LANGUAGE "English"
 
@@ -56,7 +56,7 @@ Section "The app (needed)" SecApp
   DetailPrint "Checking for Odysseus..."
   ExecWait '"$PLUGINSDIR\src\OdysseusTray.exe" --prepare' $0
   StrCmp $0 "0" ready
-    MessageBox MB_ICONINFORMATION "Odysseus is not set up yet, so Odysseus Tray was not installed. Run setup again when you are ready."
+    MessageBox MB_ICONINFORMATION "Odysseus is not set up yet, so Odysseus Quick Installer was not installed. Run setup again when you are ready."
     Abort
   ready:
 
@@ -71,7 +71,7 @@ Section "The app (needed)" SecApp
   ClearErrors
   CopyFiles /SILENT "$PLUGINSDIR\src\OdysseusTray.exe" "$INSTDIR\OdysseusTray.exe"
   IfErrors 0 +3
-    MessageBox MB_ICONSTOP "The app could not be copied. Close Odysseus Tray and run setup again." /SD IDOK
+    MessageBox MB_ICONSTOP "The app could not be copied. Close Odysseus Quick Installer and run setup again." /SD IDOK
     Abort
   SetOutPath "$INSTDIR"
 
@@ -82,9 +82,9 @@ Section "The app (needed)" SecApp
     WriteRegStr HKCU "${RUNKEY}" "OdysseusTray" '"$INSTDIR\OdysseusTray.exe" --startup'
   Delete "$PROFILE\odysseus\Odysseus.exe"
 
-  WriteRegStr HKCU "${UNKEY}" "DisplayName" "Odysseus Tray"
+  WriteRegStr HKCU "${UNKEY}" "DisplayName" "Odysseus Quick Installer"
   WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${UNKEY}" "Publisher" "Odysseus Tray contributors"
+  WriteRegStr HKCU "${UNKEY}" "Publisher" "Odysseus Quick Installer contributors"
   WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\OdysseusTray.exe"
   WriteRegStr HKCU "${UNKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\OdysseusTray.exe" --uninstall'
@@ -92,19 +92,21 @@ Section "The app (needed)" SecApp
   WriteRegDWORD HKCU "${UNKEY}" "NoRepair" 1
 SectionEnd
 
-Section "Shortcut on the desktop" SecDesktop
-  CreateShortcut "$DESKTOP\Odysseus Tray.lnk" "$INSTDIR\OdysseusTray.exe"
+Section "Put a shortcut on the desktop" SecDesktop
+  Delete "$DESKTOP\Odysseus Tray.lnk"
+  CreateShortcut "$DESKTOP\Odysseus Quick Installer.lnk" "$INSTDIR\OdysseusTray.exe"
 SectionEnd
 
-Section "Add to the Start menu" SecMenu
-  CreateShortcut "$SMPROGRAMS\Odysseus Tray.lnk" "$INSTDIR\OdysseusTray.exe"
+Section "List it in the Start menu" SecMenu
+  Delete "$SMPROGRAMS\Odysseus Tray.lnk"
+  CreateShortcut "$SMPROGRAMS\Odysseus Quick Installer.lnk" "$INSTDIR\OdysseusTray.exe"
 SectionEnd
 
 Section /o "Open when Windows starts" SecStartup
   WriteRegStr HKCU "${RUNKEY}" "OdysseusTray" '"$INSTDIR\OdysseusTray.exe" --startup'
 SectionEnd
 
-Section "Panel on the desktop" SecWidget
+Section "Show a desktop panel" SecWidget
 SectionEnd
 
 ; The app reads the last "widget=" line.

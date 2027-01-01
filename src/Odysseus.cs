@@ -16,11 +16,11 @@ using System.Globalization;
 using System.Reflection;
 using System.Text.RegularExpressions;
 
-[assembly: AssemblyTitle("Odysseus")]
-[assembly: AssemblyVersion("0.1.4.0")]
-[assembly: AssemblyProduct("Odysseus Tray (unofficial)")]
+[assembly: AssemblyTitle("Odysseus Quick Installer")]
+[assembly: AssemblyVersion("0.1.13.0")]
+[assembly: AssemblyProduct("Odysseus Quick Installer (unofficial)")]
 
-public static class Tray
+public static partial class Tray
 {
     static string Url = "http://127.0.0.1:7000";
     static int port = 7000;
@@ -1300,7 +1300,8 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         Environment.SpecialFolder[] folders = { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.Programs };
         for (int i = 0; i < 2; i++)
         {
-            string link = LinkPath(folders[i], "Odysseus Tray");
+            string link = LinkPath(folders[i], "Odysseus Quick Installer");
+            DropFormerShortcut(folders[i]);
             if (boxes[4 + i].Checked) MakeShortcut(link, target);
             else File.Delete(link);
         }
@@ -1326,12 +1327,24 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
     }
 
     // ---------- installer and uninstaller ----------
-    const string Version = "0.1.4";
+    const string Version = "0.1.13";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\OdysseusTray";
 
     static string LinkPath(Environment.SpecialFolder folder, string name)
     {
         return Path.Combine(Environment.GetFolderPath(folder), name + ".lnk");
+    }
+
+    const string FormerName = "Odysseus " + "Tray";
+
+    static bool HasShortcut(Environment.SpecialFolder folder)
+    {
+        return File.Exists(LinkPath(folder, "Odysseus Quick Installer")) || File.Exists(LinkPath(folder, FormerName));
+    }
+
+    static void DropFormerShortcut(Environment.SpecialFolder folder)
+    {
+        File.Delete(LinkPath(folder, FormerName));
     }
 
     static object Link(string path)
@@ -1395,9 +1408,9 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
             form.Controls.Add(c);
         };
-        var title = new Label { Text = "Odysseus Tray", Font = new Font("Segoe UI", 17f, FontStyle.Bold) };
+        var title = new Label { Text = "Odysseus Quick Installer", Font = UiFont(17f, FontStyle.Bold) };
         put(title, 24, 16, 380, 36);
-        var about = new Label { Text = "Adds a small icon next to the clock and a panel on your desktop to control Odysseus. Your chats and models are not changed.", ForeColor = Dim };
+        var about = new Label { Text = "Control Odysseus from an icon next to the clock and watch your PC from a desktop panel. Keeps your chats and models as they are.", ForeColor = Dim };
         put(about, 24, 58, 372, 44);
         string[] names = { "Put a shortcut on the desktop", "Add it to the Start menu", "Open it when Windows starts", "Show the panel on the desktop" };
         boxes = new CheckBox[names.Length];
@@ -1425,10 +1438,12 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         CloseOthers();
         File.Copy(Application.ExecutablePath, target, true);
 
-        string desktop = LinkPath(Environment.SpecialFolder.DesktopDirectory, "Odysseus Tray");
-        string menu = LinkPath(Environment.SpecialFolder.Programs, "Odysseus Tray");
+        string desktop = LinkPath(Environment.SpecialFolder.DesktopDirectory, "Odysseus Quick Installer");
+        string menu = LinkPath(Environment.SpecialFolder.Programs, "Odysseus Quick Installer");
         string oldExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "odysseus\\Odysseus.exe");
         RemoveOldShortcut(target, oldExe);
+        DropFormerShortcut(Environment.SpecialFolder.DesktopDirectory);
+        DropFormerShortcut(Environment.SpecialFolder.Programs);
         if (boxes[0].Checked) MakeShortcut(desktop, target); else File.Delete(desktop);
         if (boxes[1].Checked) MakeShortcut(menu, target); else File.Delete(menu);
 
@@ -1454,9 +1469,9 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
 
         using (var k = Registry.CurrentUser.CreateSubKey(UninstallKey))
         {
-            k.SetValue("DisplayName", "Odysseus Tray");
+            k.SetValue("DisplayName", "Odysseus Quick Installer");
             k.SetValue("DisplayVersion", Version);
-            k.SetValue("Publisher", "Odysseus Tray contributors");
+            k.SetValue("Publisher", "Odysseus Quick Installer contributors");
             k.SetValue("DisplayIcon", target);
             k.SetValue("InstallLocation", appDir);
             k.SetValue("UninstallString", "\"" + target + "\" --uninstall");
@@ -1508,15 +1523,17 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         try
         {
             RemoveOldShortcut(target, Path.Combine(user, "odysseus\\Odysseus.exe"));
-            File.Delete(LinkPath(Environment.SpecialFolder.DesktopDirectory, "Odysseus Tray"));
-            File.Delete(LinkPath(Environment.SpecialFolder.Programs, "Odysseus Tray"));
+            File.Delete(LinkPath(Environment.SpecialFolder.DesktopDirectory, "Odysseus Quick Installer"));
+            File.Delete(LinkPath(Environment.SpecialFolder.Programs, "Odysseus Quick Installer"));
+            DropFormerShortcut(Environment.SpecialFolder.DesktopDirectory);
+            DropFormerShortcut(Environment.SpecialFolder.Programs);
         }
         catch { left.Add("a shortcut"); }
         using (var run = Registry.CurrentUser.OpenSubKey(RunKey, true)) if (run != null) run.DeleteValue("OdysseusTray", false);
         Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);
 
-        Box.Show((everything ? "Odysseus and the tray were removed." : "The tray and widget were removed. Odysseus is still installed.") + (left.Count > 0 ? "\n\nDelete these by hand:\n" + string.Join("\n", left.ToArray()) : ""),
-            "Odysseus Tray");
+        Box.Show((everything ? "Removed Odysseus and the tray app." : "Removed the tray app and widget. Kept Odysseus.") + (left.Count > 0 ? "\n\nDelete these by hand:\n" + string.Join("\n", left.ToArray()) : ""),
+            "Odysseus Quick Installer");
 
         // A running program cannot delete itself, so a hidden command does it after exit.
         var clean = new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 4 >nul & rmdir /s /q \"" + appDir + "\"");
@@ -1554,7 +1571,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         var mutex = new Mutex(true, "OdysseusTray2", out first);
         if (!first)
         {
-            if (!startup) Box.Show("Odysseus Tray is already running. Its icon is next to the clock, possibly under the ^ arrow.", "Odysseus Tray");
+            if (!startup) Box.Show("Odysseus Quick Installer already runs. Look for its open window, or its icon next to the clock (try the ^ arrow).", "Odysseus Quick Installer");
             return;
         }
 
@@ -1580,7 +1597,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
 
         var icon = new NotifyIcon();
         icon.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        icon.Text = "Odysseus Tray";
+        icon.Text = "Odysseus Quick Installer";
         icon.Visible = true;
 
         var marshal = new Control();
