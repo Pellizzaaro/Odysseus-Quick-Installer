@@ -891,39 +891,39 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             MaximizeBox = false; MinimizeBox = true;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Back; ForeColor = Fore;
-            Font = UiFont(10f);
+            Font = UiFont(10.5f);
             AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size((int)(440 * k), (int)(388 * k));
+            ClientSize = new Size((int)(440 * k), (int)(408 * k));
             Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
             {
                 c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
                 Controls.Add(c);
             };
-            put(new Label { Text = "Get the Ajax model", Font = UiFont(16f, FontStyle.Bold) }, 24, 14, 420, 34);
-            put(new Label { Text = "Your graphics card runs it.", ForeColor = Dim }, 24, 52, 392, 22);
-            small = new RadioButton { Text = "Standard, about 7 GB (choose if unsure)", Checked = true };
-            large = new RadioButton { Text = "Better answers, about 11 GB" };
-            var skip = new RadioButton { Text = "Skip, download nothing now" };
-            put(small, 26, 82, 392, 26);
-            put(large, 26, 110, 392, 26);
-            put(skip, 26, 138, 392, 26);
-            var question = new Label { Text = "Remember in one chat:" };
-            put(question, 24, 180, 392, 22);
+            put(new SmoothLabel { Text = "Get the Ajax model", Font = UiFont(18f, FontStyle.Bold), UseCompatibleTextRendering = true }, 24, 14, 420, 42);
+            put(Section("Choose a model"), 24, 60, 392, 26);
+            small = new DarkRadio { Text = "Standard, about 7 GB (recommended)", Checked = true };
+            large = new DarkRadio { Text = "Better answers, about 11 GB" };
+            var skip = new DarkRadio { Text = "Skip, download nothing now" };
+            put(small, 26, 88, 392, 26);
+            put(large, 26, 116, 392, 26);
+            put(skip, 26, 144, 392, 26);
+            var question = Section("Choose how much one chat remembers");
+            put(question, 24, 188, 396, 26);
             memory = new Panel();
-            longChats = new RadioButton { Text = "A lot (recommended)", Checked = true };
-            var shortChats = new RadioButton { Text = "Less, to save graphics memory" };
+            longChats = new DarkRadio { Text = "A lot (recommended)", Checked = true };
+            var shortChats = new DarkRadio { Text = "Less, to save graphics memory" };
             longChats.SetBounds((int)(2 * k), 0, (int)(390 * k), (int)(26 * k));
             shortChats.SetBounds((int)(2 * k), (int)(28 * k), (int)(390 * k), (int)(26 * k));
             memory.Controls.Add(longChats); memory.Controls.Add(shortChats);
-            put(memory, 24, 204, 394, 56);
+            put(memory, 24, 216, 394, 56);
             bar = new RoundBar { Visible = false };
-            put(bar, 26, 274, 388, 8);
+            put(bar, 26, 288, 388, 8);
             state = new Label();
-            put(state, 24, 290, 394, 40);
+            put(state, 24, 304, 394, 40);
             go = new RoundButton { Text = "Download", BackColor = Accent, ForeColor = Back };
             later = new RoundButton { Text = "Cancel", BackColor = Hover, Visible = false };
-            put(go, 306, 336, 110, 34);
-            put(later, 186, 336, 110, 34);
+            put(go, 306, 356, 110, 34);
+            put(later, 186, 356, 110, 34);
             later.Click += delegate { Close(); };
             skip.CheckedChanged += delegate
             {
