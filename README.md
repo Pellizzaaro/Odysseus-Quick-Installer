@@ -2,7 +2,7 @@
 
 > **Not associated with PewDiePie.** This is an independent, unofficial project. PewDiePie did not make, review, sponsor or endorse it, and neither did the maintainers of [Odysseus](https://github.com/odysseus-dev/odysseus). Report problems with this app here, not to them.
 
-An installer that makes Odysseus, the self-hosted AI workspace, easier to set up on Windows, with or without Docker. It also adds Odysseus Companion, an app with a tray icon, a desktop widget and a quicker way to download Ajax, and works with an existing native or Docker installation.
+An installer that makes Odysseus, the self-hosted AI workspace, easier to set up on Windows, with or without Docker. It does everything for you. Well, most of it. It also adds Odysseus Companion, an app with a tray icon, a desktop widget and a quicker way to download Ajax, and works with an existing native or Docker installation.
 
 ## Know this before you install
 
