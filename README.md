@@ -4,6 +4,14 @@
 
 An installer that makes Odysseus, the self-hosted AI workspace, easier to set up on Windows without Docker. It also adds a tray icon, a desktop widget and an Ajax model download, and works with an existing native or Docker installation.
 
+## Know this before you install
+
+Without Docker, Odysseus runs as your Windows user. Its AI agent can run commands that read, change or delete any file you can, including Odysseus's own saved logins.
+
+To stop the agent from running commands, open **Settings > Agent Tools > Agent** in Odysseus and turn off **Run commands without a sandbox**. Odysseus turns it on by default. Chat works either way.
+
+To keep those commands in a sandbox instead, [run Odysseus in Docker](https://github.com/odysseus-dev/odysseus). This app controls that version too.
+
 ## What it does
 
 | Part | What it does |
@@ -34,34 +42,10 @@ We render these images from the app's code and fill them with sample values.
 ## Install
 
 1. Download `Odysseus-Quick-Installer-<version>.exe` from this repository's Releases page. Do not use copies from other sites.
-2. Double-click it. Windows shows a warning because the file is not code-signed. After verifying, click **More info**, then **Run anyway**. Smart App Control can block the file with no such button.
+2. Double-click it. Windows shows a warning because the file is not code-signed. Click **More info**, then **Run anyway**. Smart App Control can block the file with no such button.
 3. Click **Next**, tick what you want, click **Install**, then **Finish**.
 
 Setup checks for Odysseus before it adds anything. If you do not have it, choose **Install Odysseus**. An installer window lists winget, Git, Python 3.12, Odysseus and its packages, marks what you already have, and installs the rest when you press **Install**. You type no commands. The tray, widget and shortcuts are added after that. If you cancel, they are not.
-
-## Verify the installer
-
-Run these in PowerShell, in the folder that holds the download.
-
-**Checksum.** The result must match the line in the `.sha256` file on the same release. This detects a damaged or swapped file.
-
-```powershell
-Get-FileHash .\Odysseus-Quick-Installer-<version>.exe -Algorithm SHA256
-```
-
-**Build origin.** This record exists only for releases built while the repository is public. With [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) installed and signed in, this confirms that this repository's GitHub Actions workflow built the file:
-
-```powershell
-gh attestation verify .\Odysseus-Quick-Installer-<version>.exe --repo Pellizzaaro/Odysseus-Quick-Installer
-```
-
-**Virus scan.** Right-click the file and choose **Scan with Microsoft Defender**, or upload it to [VirusTotal](https://www.virustotal.com). Keep your antivirus on during setup.
-
-These checks show where the file came from and whether known scanners flag it. They do not prove that the code has no faults. To judge that, read [`src/Odysseus.cs`](src/Odysseus.cs), [`src/SetupWizard.cs`](src/SetupWizard.cs) and [`installer/setup.nsi`](installer/setup.nsi), or build from them yourself:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File .\build.ps1
-```
 
 ## What it changes and downloads
 
@@ -96,7 +80,6 @@ Right-click the tray icon, choose **Change settings...**, then press **Uninstall
 - **Stop model** ends every `llama-server` and `llama_cpp.server` process on the PC and in the Odysseus container, including ones started by other programs.
 - Cookbook can show a model as stopped after you restart it from the tray.
 - On a native install, **Exit** also closes the server and models that the tray started.
-- Native Odysseus on Windows runs agent commands without a sandbox ([setup guide](https://github.com/odysseus-dev/odysseus/blob/main/website/setup.md)). Review that setting before using the agent.
 
 ## What has been tested
 
