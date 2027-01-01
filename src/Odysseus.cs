@@ -1371,6 +1371,93 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         Environment.Exit(10);
     }
 
+    // ---------- donations ----------
+    const string BitcoinAddress = "bc1q90zk6dyeup3ngc4x3lllw0dlys95q7z3c88ad4";
+    // QR code of the address above, one string per row.
+    static readonly string[] BitcoinQr = {
+        "11111110000110001111101111111",
+        "10000010000111011000001000001",
+        "10111010110110100010101011101",
+        "10111010101101011101001011101",
+        "10111010100001100111101011101",
+        "10000010110010010000101000001",
+        "11111110101010101010101111111",
+        "00000000100110000011000000000",
+        "10111110001101001100101111100",
+        "01110101110101101001001110001",
+        "11001010110100011100000111000",
+        "01010100010010001000000110000",
+        "00001011001111111111100001110",
+        "11001100101010000001101110101",
+        "11010110110100011010010111010",
+        "01010000101000110010110000001",
+        "01000010111101111100110101110",
+        "10110001001110001011001110011",
+        "10010111000010111000110010000",
+        "10011100100000011011001111011",
+        "10010110001101011100111111110",
+        "00000000101100100110100010111",
+        "11111110001010111001101010100",
+        "10000010110100010011100011011",
+        "10111010100010001100111110111",
+        "10111010110011000101100000111",
+        "10111010101101111011011111110",
+        "10000010001010000000101000010",
+        "11111110101010111101011111100"
+    };
+
+    public static Form DonateForm()
+    {
+        float k;
+        using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
+        var form = new Form { Text = "Donate", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+            StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10f), AutoScaleMode = AutoScaleMode.None };
+        form.ClientSize = new Size((int)(440 * k), (int)(420 * k));
+        Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
+        {
+            c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
+            form.Controls.Add(c);
+        };
+        put(new Label { Text = "Donate", Font = UiFont(16f, FontStyle.Bold) }, 24, 16, 392, 34);
+        put(new Label { Text = "Optional. Use Ko-fi, or send Bitcoin (BTC) only.", ForeColor = Dim }, 24, 54, 392, 22);
+        var picture = new Panel { BackColor = Color.White };
+        put(picture, 120, 86, 200, 200);
+        picture.Paint += delegate(object o, PaintEventArgs e)
+        {
+            // Whole pixels per square, with a white margin, so cameras can read it.
+            int cell = picture.Width / (BitcoinQr.Length + 6);
+            int start = (picture.Width - cell * BitcoinQr.Length) / 2;
+            for (int y = 0; y < BitcoinQr.Length; y++)
+                for (int x = 0; x < BitcoinQr.Length; x++)
+                    if (BitcoinQr[y][x] == '1') e.Graphics.FillRectangle(Brushes.Black, start + x * cell, start + y * cell, cell, cell);
+        };
+        var address = new TextBox { Text = BitcoinAddress, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Back, ForeColor = Fore,
+            TextAlign = HorizontalAlignment.Center, Font = new Font("Consolas", 10f), TabStop = false };
+        put(address, 20, 302, 400, 22);
+        var note = new Label { ForeColor = Dim, TextAlign = ContentAlignment.MiddleCenter };
+        put(note, 20, 330, 400, 22);
+        var copy = new RoundButton { Text = "Copy address", BackColor = Hover };
+        var close = new RoundButton { Text = "Close", DialogResult = DialogResult.Cancel, BackColor = Hover };
+        close.Click += delegate { form.Close(); };
+        var kofi = new RoundButton { Text = "Open Ko-fi", BackColor = Hover };
+        put(kofi, 24, 368, 110, 34);
+        kofi.Click += delegate
+        {
+            try { Process.Start("https://ko-fi.com/pellizzaro"); }
+            catch (Exception) { note.Text = "Visit ko-fi.com/pellizzaro"; }
+        };
+        put(copy, 192, 368, 130, 34);
+        put(close, 332, 368, 84, 34);
+        copy.Click += delegate
+        {
+            try { Clipboard.SetText(BitcoinAddress); note.Text = "Copied. Check that it matches after you paste."; }
+            catch (ExternalException) { note.Text = "Could not copy. Try again."; }
+        };
+        form.CancelButton = close;
+        form.Shown += delegate { int dark = 1; DwmSetWindowAttribute(form.Handle, 20, ref dark, 4); };
+        return form;
+    }
+
     // ---------- installer and uninstaller ----------
     const string Version = "0.1.13";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\OdysseusTray";
@@ -1869,6 +1956,13 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         menu.Items.Add(new ToolStripSeparator());
         add("Find Odysseus again next time", delegate { File.Delete(Path.Combine(dir, "install.txt")); Application.Exit(); });
         menu.Items.Add(new ToolStripSeparator());
+        Form donate = null;
+        var donateItem = add("Donate", delegate
+        {
+            if (donate == null || donate.IsDisposed) { donate = DonateForm(); donate.Icon = icon.Icon; }
+            donate.Show(); donate.Activate();
+        });
+        donateItem.Tag = Dim; // grey, so it does not compete with the controls
         add("Exit", delegate { Application.Exit(); });
 
         menu.Opening += delegate

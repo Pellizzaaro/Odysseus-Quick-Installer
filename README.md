@@ -118,6 +118,14 @@ Right-click the tray icon, choose **Change settings...**, then press **Uninstall
 
 This is an early version. We have run setup and uninstall on one Windows 11 PC. We have not yet confirmed model download or Docker control on Windows.
 
+## Donate
+
+Optional. [Ko-fi](https://ko-fi.com/pellizzaro), or Bitcoin (BTC) only: `bc1q90zk6dyeup3ngc4x3lllw0dlys95q7z3c88ad4`
+
+<details>
+<summary>Show QR code</summary>
+<img src="assets/donate-btc.png" alt="QR code of the Bitcoin address" width="160">
+</details>
 
 ## License
 
