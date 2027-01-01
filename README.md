@@ -10,7 +10,7 @@ An installer that makes Odysseus, the self-hosted AI workspace, easier to set up
 |---|---|
 | Installer | Sets up Odysseus without Docker |
 | Tray icon | Starts and stops the server and the model from the tray icon |
-| Widget | Shows GPU, memory, CPU, temperature and reply speed; |
+| Widget | Shows GPU, memory, CPU, temperature and reply speed |
 | Model window | Downloads Ajax 9B (GGUF) from Hugging Face and adds it to Odysseus, without Cookbook |
 | Log window | Shows what the server and model report |
 | Uninstaller | Removes everything in one run, or only the tray and widget |
@@ -21,11 +21,6 @@ An installer that makes Odysseus, the self-hosted AI workspace, easier to set up
 <img src="assets/menu.png" alt="Tray menu" height="360">
 <img src="assets/widget.png" alt="Desktop widget" height="360">
 <img src="assets/widget-small.png" alt="Collapsed widget" height="90">
-</p>
-<p>
-<img src="assets/model-setup.png" alt="Model setup window" width="380">
-<img src="assets/settings.png" alt="Settings window" width="380">
-<img src="assets/uninstall.png" alt="Uninstall choices" width="400">
 </p>
 
 We render these images from the app's code and fill them with sample values.
@@ -39,9 +34,8 @@ We render these images from the app's code and fill them with sample values.
 ## Install
 
 1. Download `Odysseus-Quick-Installer-<version>.exe` from this repository's Releases page. Do not use copies from other sites.
-2. [Verify the file](#verify-the-installer).
-3. Double-click it. Windows shows a warning because the file is not code-signed. After verifying, click **More info**, then **Run anyway**. Smart App Control can block the file with no such button.
-4. Click **Next**, tick what you want, click **Install**, then **Finish**. A gauge icon appears next to the clock, sometimes under the small `^` arrow.
+2. Double-click it. Windows shows a warning because the file is not code-signed. After verifying, click **More info**, then **Run anyway**. Smart App Control can block the file with no such button.
+3. Click **Next**, tick what you want, click **Install**, then **Finish**.
 
 Setup checks for Odysseus before it adds anything. If you do not have it, choose **Install Odysseus**. An installer window lists Git, Python 3.12, Odysseus and its packages, marks what you already have, and installs the rest when you press **Install**. You type no commands. The tray, widget and shortcuts are added after that. If you cancel, they are not.
 
