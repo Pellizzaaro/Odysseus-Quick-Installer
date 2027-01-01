@@ -120,6 +120,8 @@ This is an early version. We have run setup and uninstall on one Windows 11 PC. 
 
 ## Donate
 
+The installer shows the same links while it installs.
+
 Optional. [Ko-fi](https://ko-fi.com/pellizzaro), or Bitcoin (BTC) only: `bc1q90zk6dyeup3ngc4x3lllw0dlys95q7z3c88ad4`
 
 <details>

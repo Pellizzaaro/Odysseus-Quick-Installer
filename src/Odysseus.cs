@@ -1511,62 +1511,100 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
     const string BitcoinAddress = "bc1q90zk6dyeup3ngc4x3lllw0dlys95q7z3c88ad4";
     // QR code of the address above, one string per row.
     static readonly string[] BitcoinQr = {
-        "11111110000110001111101111111",
-        "10000010000111011000001000001",
-        "10111010110110100010101011101",
-        "10111010101101011101001011101",
-        "10111010100001100111101011101",
-        "10000010110010010000101000001",
-        "11111110101010101010101111111",
-        "00000000100110000011000000000",
-        "10111110001101001100101111100",
-        "01110101110101101001001110001",
-        "11001010110100011100000111000",
-        "01010100010010001000000110000",
-        "00001011001111111111100001110",
-        "11001100101010000001101110101",
-        "11010110110100011010010111010",
-        "01010000101000110010110000001",
-        "01000010111101111100110101110",
-        "10110001001110001011001110011",
-        "10010111000010111000110010000",
-        "10011100100000011011001111011",
-        "10010110001101011100111111110",
-        "00000000101100100110100010111",
-        "11111110001010111001101010100",
-        "10000010110100010011100011011",
-        "10111010100010001100111110111",
-        "10111010110011000101100000111",
-        "10111010101101111011011111110",
-        "10000010001010000000101000010",
-        "11111110101010111101011111100"
+        "1111111000111000111011011000101111111",
+        "1000001001010101011100100110101000001",
+        "1011101010100111110011100110101011101",
+        "1011101010001100000100101100101011101",
+        "1011101000110101101001100000101011101",
+        "1000001001100000011100111010101000001",
+        "1111111010101010101010101010101111111",
+        "0000000000110000110101001111000000000",
+        "0001101100011010100111110000100001100",
+        "0001110111011001101011111101010011100",
+        "0010011100110110111010000111111100101",
+        "1000010011110100011000110010101001111",
+        "0111111110000110001001110011011000000",
+        "1111000000101101010011110101110110000",
+        "1110001000111100010110010111101011011",
+        "1100100111110010111110100010010111111",
+        "0110111101101101010001111100001101110",
+        "0000010001101111111011010011010001110",
+        "0100011010000011001111011011011110101",
+        "1111100101010110101001011101101111000",
+        "1100011000100111010100100001011010000",
+        "0010110000100011101000100001000111010",
+        "0101011111100101111110011001010111011",
+        "1011000101110001101111001000111001101",
+        "1011011111111110001010100111111101011",
+        "1000110011101010011100001111110010100",
+        "1111001000000000010011000011100011011",
+        "1000110000001010101100001010111010110",
+        "1010111110110001000001010100111110111",
+        "0000000011010010011010000100100010100",
+        "1111111011111000111101010110101010001",
+        "1000001000001001010011100111100010001",
+        "1011101011010010000010101001111110011",
+        "1011101011001001111001000100101101100",
+        "1011101001110110111000001010000110011",
+        "1000001001010101001111100010000001111",
+        "1111111000111000110001000010110000001",
     };
+
+    // Whole pixels per square, with a white margin, so cameras can read it.
+    static void PaintQr(Graphics g, int width)
+    {
+        int cell = width / (BitcoinQr.Length + 6);
+        int start = (width - cell * BitcoinQr.Length) / 2;
+        for (int y = 0; y < BitcoinQr.Length; y++)
+            for (int x = 0; x < BitcoinQr.Length; x++)
+                if (BitcoinQr[y][x] == '1') g.FillRectangle(Brushes.Black, start + x * cell, start + y * cell, cell, cell);
+        // The code has spare squares (error correction), so the logo in the middle does not stop a camera.
+        PaintBitcoin(g, width / 2f, cell * BitcoinQr.Length * 0.20f);
+    }
+
+    static void PaintBitcoin(Graphics g, float middle, float size)
+    {
+        var before = g.Save();
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float ring = size * 1.18f;
+        g.FillEllipse(Brushes.White, middle - ring / 2, middle - ring / 2, ring, ring);
+        using (var orange = new SolidBrush(Color.FromArgb(247, 147, 26))) g.FillEllipse(orange, middle - size / 2, middle - size / 2, size, size);
+        g.TranslateTransform(middle, middle);
+        g.RotateTransform(14);
+        using (var letter = new GraphicsPath())
+        using (var family = new FontFamily("Arial"))
+        {
+            letter.AddString("B", family, (int)FontStyle.Bold, size * 0.72f, new PointF(0, 0), StringFormat.GenericTypographic);
+            var area = letter.GetBounds();
+            using (var move = new Matrix()) { move.Translate(-area.X - area.Width / 2, -area.Y - area.Height / 2); letter.Transform(move); }
+            g.FillPath(Brushes.White, letter);
+            float w = size * 0.065f, h = size * 0.12f, top = -area.Height / 2;
+            foreach (float x in new float[] { -size * 0.13f, size * 0.03f })
+            {
+                g.FillRectangle(Brushes.White, x, top - h + 1, w, h);
+                g.FillRectangle(Brushes.White, x, -top - 1, w, h);
+            }
+        }
+        g.Restore(before);
+    }
 
     public static Form DonateForm()
     {
         float k;
         using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
         var form = new Form { Text = "Donate", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
-            StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10f), AutoScaleMode = AutoScaleMode.None };
+            StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10.5f), AutoScaleMode = AutoScaleMode.None };
         form.ClientSize = new Size((int)(440 * k), (int)(420 * k));
         Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
         {
             c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
             form.Controls.Add(c);
         };
-        put(new Label { Text = "Donate", Font = UiFont(16f, FontStyle.Bold) }, 24, 16, 392, 34);
-        put(new Label { Text = "Optional. Use Ko-fi, or send Bitcoin (BTC) only.", ForeColor = Dim }, 24, 54, 392, 22);
+        put(new SmoothLabel { Text = "Support Me", Font = UiFont(18f, FontStyle.Bold), UseCompatibleTextRendering = true }, 24, 14, 392, 42);
+        put(new Label { Text = "Help me make more apps. Use Ko-fi, or send Bitcoin (BTC) only.", ForeColor = Dim }, 24, 58, 396, 22);
         var picture = new Panel { BackColor = Color.White };
         put(picture, 120, 86, 200, 200);
-        picture.Paint += delegate(object o, PaintEventArgs e)
-        {
-            // Whole pixels per square, with a white margin, so cameras can read it.
-            int cell = picture.Width / (BitcoinQr.Length + 6);
-            int start = (picture.Width - cell * BitcoinQr.Length) / 2;
-            for (int y = 0; y < BitcoinQr.Length; y++)
-                for (int x = 0; x < BitcoinQr.Length; x++)
-                    if (BitcoinQr[y][x] == '1') e.Graphics.FillRectangle(Brushes.Black, start + x * cell, start + y * cell, cell, cell);
-        };
+        picture.Paint += delegate(object o, PaintEventArgs e) { PaintQr(e.Graphics, picture.Width); };
         var address = new TextBox { Text = BitcoinAddress, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Back, ForeColor = Fore,
             TextAlign = HorizontalAlignment.Center, Font = new Font("Consolas", 10f), TabStop = false };
         put(address, 20, 302, 400, 22);

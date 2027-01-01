@@ -229,6 +229,29 @@ public static partial class Tray
             details = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BorderStyle = BorderStyle.None,
                 BackColor = Color.FromArgb(20, 21, 26), ForeColor = Dim, Font = new Font("Consolas", 9f), Visible = false, MaxLength = 0 };
             Place(progress, details, 32, 276, 496, 186);
+            donate = new SmoothPanel();
+            Place(progress, donate, 32, 312, 496, 150);
+            donate.Paint += delegate(object o, PaintEventArgs e) { using (var line = new Pen(Line, k)) e.Graphics.DrawLine(line, 0, 0, donate.Width, 0); };
+            var code = new SmoothPanel { BackColor = Color.White };
+            Place(donate, code, 0, 13, 135, 135);
+            code.Paint += delegate(object o, PaintEventArgs e) { PaintQr(e.Graphics, code.Width); };
+            var support = Note(donate, "Support Me", 149, 20, 340, 30);
+            support.Font = UiFont(13f, FontStyle.Bold);
+            support.ForeColor = Fore;
+            support.UseCompatibleTextRendering = true;
+            var ask = Note(donate, "Help me make more apps like this.", 152, 52, 340, 22);
+            var address = new TextBox { Text = BitcoinAddress, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Back, ForeColor = Dim,
+                Font = new Font("Consolas", 8.5f), TabStop = false };
+            Place(donate, address, 155, 86, 338, 18);
+            var copy = Link(donate, "Copy BTC address", 152, 116);
+            var kofi = Link(donate, "ko-fi.com/pellizzaro", 292, 116);
+            copy.LinkClicked += delegate
+            {
+                try { Clipboard.SetText(BitcoinAddress); ask.Text = "Copied. Check that it matches after you paste."; }
+                catch (ExternalException) { ask.Text = "Could not copy. Try again."; }
+            };
+            kofi.LinkClicked += delegate { Open("https://ko-fi.com/pellizzaro"); };
+
             showDetails = Button(progress, "Show details", false, 32, 478, 130);
             stop = Button(progress, "Cancel", false, 424, 478, 104);
             retry = Button(progress, "Try again", true, 290, 478, 120);
