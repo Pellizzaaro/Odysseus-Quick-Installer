@@ -10,7 +10,7 @@ Without Docker, Odysseus runs as your Windows user. Its AI agent can run command
 
 To stop the agent from running commands, open **Settings > Agent Tools > Agent** in Odysseus and turn off **Run commands without a sandbox**. Odysseus turns it on by default. Chat works either way.
 
-To keep those commands in a sandbox instead, choose **In Docker, using WSL 2** during setup. It takes more disk space: Docker and Odysseus used about 31 GB on our test PC.
+To keep those commands in a sandbox instead, choose **In Docker, using WSL 2** during setup. It takes more disk space: Docker and Odysseus used about 31 GB on my test.
 
 ## What it does
 
