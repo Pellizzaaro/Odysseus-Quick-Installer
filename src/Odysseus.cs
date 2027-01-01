@@ -302,8 +302,8 @@ public static partial class Tray
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
         g.Clear(Back);
-        using (var title = new Font("Segoe UI", 15f, FontStyle.Bold, GraphicsUnit.Pixel))
-        using (var text = new Font("Segoe UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (var title = UiFont(15f, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var text = UiFont(12f, FontStyle.Regular, GraphicsUnit.Pixel))
         using (var fore = new SolidBrush(Fore))
         using (var dim = new SolidBrush(Dim))
         using (var accent = new SolidBrush(Accent))
@@ -874,9 +874,10 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
     public class ModelSetup : Form
     {
         readonly RadioButton small, large;
-        readonly ComboBox memory;
+        readonly RadioButton longChats;
+        readonly Panel memory;
         readonly Label state;
-        readonly ProgressBar bar;
+        readonly RoundBar bar;
         readonly Button go, later;
         volatile bool cancel, working;
 
@@ -889,57 +890,73 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             MaximizeBox = false; MinimizeBox = true;
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Back; ForeColor = Fore;
-            Font = new Font("Segoe UI", 10f);
+            Font = UiFont(10f);
             AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size((int)(470 * k), (int)(420 * k));
+            ClientSize = new Size((int)(440 * k), (int)(388 * k));
             Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
             {
                 c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
                 Controls.Add(c);
             };
-            put(new Label { Text = "Get the Ajax model", Font = new Font("Segoe UI", 16f, FontStyle.Bold) }, 24, 14, 420, 34);
-            put(new Label { Text = "The model is the AI that answers you. It runs on your own graphics card. This downloads it once from Hugging Face.", ForeColor = Dim }, 24, 52, 422, 44);
-            small = new RadioButton { Text = "Standard, about 7 GB (choose this if unsure)", Checked = true };
-            large = new RadioButton { Text = "Higher quality, about 11 GB (needs more graphics memory)" };
-            put(small, 26, 104, 430, 26);
-            put(large, 26, 132, 430, 26);
-            put(new Label { Text = "How much can it remember in one chat?" }, 24, 172, 420, 22);
-            memory = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Hover, ForeColor = Fore };
-            memory.Items.Add("Long chats (recommended by the model's makers)");
-            memory.Items.Add("Shorter chats, uses less graphics memory");
-            memory.SelectedIndex = 0;
-            put(memory, 26, 198, 420, 28);
-            put(new Label { Text = "If the model fails to start, run this again and pick shorter chats.", ForeColor = Dim }, 24, 230, 430, 22);
-            bar = new ProgressBar { Maximum = 1000 };
-            put(bar, 26, 272, 420, 16);
-            state = new Label { Text = "Ready. Press Download to begin." };
-            put(state, 24, 296, 428, 52);
+            put(new Label { Text = "Get the Ajax model", Font = UiFont(16f, FontStyle.Bold) }, 24, 14, 420, 34);
+            put(new Label { Text = "Your graphics card runs it.", ForeColor = Dim }, 24, 52, 392, 22);
+            small = new RadioButton { Text = "Standard, about 7 GB (choose if unsure)", Checked = true };
+            large = new RadioButton { Text = "Better answers, about 11 GB" };
+            var skip = new RadioButton { Text = "Skip, download nothing now" };
+            put(small, 26, 82, 392, 26);
+            put(large, 26, 110, 392, 26);
+            put(skip, 26, 138, 392, 26);
+            var question = new Label { Text = "Remember in one chat:" };
+            put(question, 24, 180, 392, 22);
+            memory = new Panel();
+            longChats = new RadioButton { Text = "A lot (recommended)", Checked = true };
+            var shortChats = new RadioButton { Text = "Less, to save graphics memory" };
+            longChats.SetBounds((int)(2 * k), 0, (int)(390 * k), (int)(26 * k));
+            shortChats.SetBounds((int)(2 * k), (int)(28 * k), (int)(390 * k), (int)(26 * k));
+            memory.Controls.Add(longChats); memory.Controls.Add(shortChats);
+            put(memory, 24, 204, 394, 56);
+            bar = new RoundBar { Visible = false };
+            put(bar, 26, 274, 388, 8);
+            state = new Label();
+            put(state, 24, 290, 394, 40);
             go = new RoundButton { Text = "Download", BackColor = Accent, ForeColor = Back };
-            later = new RoundButton { Text = "Not now", BackColor = Hover };
-            put(go, 232, 366, 110, 34);
-            put(later, 352, 366, 94, 34);
+            later = new RoundButton { Text = "Cancel", BackColor = Hover, Visible = false };
+            put(go, 306, 336, 110, 34);
+            put(later, 186, 336, 110, 34);
             later.Click += delegate { Close(); };
-            FormClosing += delegate { cancel = true; };
+            skip.CheckedChanged += delegate
+            {
+                question.Visible = memory.Visible = !skip.Checked;
+                go.Text = skip.Checked ? "Continue" : "Download";
+                state.Text = skip.Checked ? "Get it later: right-click the tray icon." : "";
+            };
+            FormClosing += delegate(object o, FormClosingEventArgs e)
+            {
+                if (working && e.CloseReason == CloseReason.UserClosing && Box.Show("Stop downloading? Next time it continues where it stopped.", "Odysseus Quick Installer",
+                        MessageBoxButtons.YesNo, "Stop", "Keep downloading") != DialogResult.Yes) { e.Cancel = true; return; }
+                cancel = true;
+            };
             Shown += delegate { int dark = 1; DwmSetWindowAttribute(Handle, 20, ref dark, 4); };
             go.Click += delegate
             {
                 if (working) return;
+                if (skip.Checked) { Close(); return; }
                 if (Running().Count > 0 || ContainerModels().Count > 0)
                 {
-                    Box.Show("A model is running. Right-click the tray icon, choose Stop model, then press Download again.", "Odysseus Tray");
+                    Box.Show("A model is still running. Right-click the tray icon, choose Stop model, then press Download again.", "Odysseus Quick Installer");
                     return;
                 }
                 string llama = FindLlama();
                 if (llama == null)
                 {
-                    if (Box.Show("One free program is needed to run the model: llama.cpp.\n\nInstall it now? A black window opens. Type Y there if it asks you to agree, and wait until it closes.",
-                            "Odysseus Tray", MessageBoxButtons.YesNo, "Install llama.cpp", "Cancel") != DialogResult.Yes) return;
+                    if (Box.Show("You need llama.cpp, a free program, to run the model.\n\nInstall it now? A black window opens. Type Y there if it asks you to agree, and wait until it closes.",
+                            "Odysseus Quick Installer", MessageBoxButtons.YesNo, "Install llama.cpp", "Cancel") != DialogResult.Yes) return;
                 }
                 working = true; cancel = false;
-                go.Enabled = small.Enabled = large.Enabled = memory.Enabled = false;
-                later.Text = "Cancel";
+                go.Enabled = small.Enabled = large.Enabled = skip.Enabled = memory.Enabled = false;
+                later.Visible = bar.Visible = true;
                 bool q8 = large.Checked;
-                int ctx = memory.SelectedIndex == 0 ? 65536 : 32768;
+                int ctx = longChats.Checked ? 65536 : 32768;
                 var worker = new Thread(delegate() { Work(llama, q8, ctx, done); });
                 worker.IsBackground = true;
                 worker.Start();
@@ -948,7 +965,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
 
         void Say(string text, int value)
         {
-            try { BeginInvoke((Action)delegate { state.Text = text; if (value >= 0) bar.Value = Math.Min(1000, value); }); }
+            try { BeginInvoke((Action)delegate { state.Text = text; if (value >= 0) bar.Value = value; }); }
             catch { }
         }
 
@@ -971,6 +988,14 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
                         if (line.StartsWith("HF_TOKEN=") && line.Length > 12) token = line.Substring(9).Trim().Trim('"');
                 Say("Contacting Hugging Face...", 0);
                 string sha;
+                // The model is public, so a wrong or expired token must not block the download.
+                if (token != null)
+                    try { Web("https://huggingface.co/api/whoami-v2", token).GetResponse().Close(); }
+                    catch (WebException ex)
+                    {
+                        var reply = ex.Response as HttpWebResponse;
+                        if (reply != null && reply.StatusCode == HttpStatusCode.Unauthorized) token = null;
+                    }
                 using (var response = Web("https://huggingface.co/api/models/" + HubRepo, token).GetResponse())
                 {
                     var m = Regex.Match(new StreamReader(response.GetResponseStream()).ReadToEnd(), "\"sha\":\"([0-9a-f]{40})\"");
@@ -987,7 +1012,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
                 string[] files = { model, "ajax-adapter-f32.gguf", "mmproj-ajax-f16.gguf" };
                 double need = (q8 ? 11.1 : 7.1) * 1e9;
                 if (!File.Exists(Path.Combine(folder, model)) && new DriveInfo(Path.GetPathRoot(folder)).AvailableFreeSpace < need + 2e9)
-                    throw new IOException("Not enough free disk space. Free up at least " + (q8 ? "13" : "9") + " GB and try again.");
+                    throw new IOException("Your disk is too full. Free at least " + (q8 ? "13" : "9") + " GB and try again.");
                 for (int i = 0; i < files.Length; i++)
                 {
                     int part = i + 1;
@@ -1002,7 +1027,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
                         }, delegate { return cancel; });
                 }
 
-                Say("Saving the start settings...", 1000);
+                Say("Saving how to start the model...", 1000);
                 int port = FreePort();
                 string f = folder + "\\";
                 string args = "--model \"" + f + model + "\" --lora \"" + f + "ajax-adapter-f32.gguf\" --slot-save-path \"" + folder + "\"" +
@@ -1026,12 +1051,12 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
                 else result = Run(Path.Combine(repo, "venv\\Scripts\\python.exe"), "- " + port, repo, RegisterScript, 120000, out code);
                 string message = result.Contains("REGISTERED")
                     ? "All done. Right-click the tray icon and choose Start model, then pick Ajax in Odysseus."
-                    : "Downloaded, but it could not be added automatically. In Odysseus, add a model endpoint with this address: http://" +
+                    : "Downloaded, but it could not be added automatically. In Odysseus, connect a model using this address: http://" +
                       (docker ? "host.docker.internal" : "localhost") + ":" + port + "/v1";
                 BeginInvoke((Action)delegate
                 {
                     state.Text = message; later.Text = "Close"; working = false;
-                    Box.Show(message, "Odysseus Tray");
+                    Box.Show(message, "Odysseus Quick Installer");
                     if (done != null) done();
                 });
             }
@@ -1043,8 +1068,9 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
                 {
                     BeginInvoke((Action)delegate
                     {
-                        state.Text = "Problem: " + ex.Message;
+                        state.Text = ex is WebException ? "Could not reach Hugging Face. Check your internet and try again." : "Problem: " + ex.Message;
                         go.Enabled = small.Enabled = large.Enabled = memory.Enabled = true;
+                        foreach (Control c in Controls) if (c is RadioButton) c.Enabled = true;
                         later.Text = "Close";
                     });
                 }
@@ -1879,7 +1905,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
                 crashed = started.Exists(delegate(Process p) { return p.HasExited; });
                 if (crashed) started.Clear();
             }
-            if (crashed) icon.ShowBalloonTip(10000, "The model stopped", "Right-click the icon and choose Show model log. If memory ran out, download the model again and pick shorter chats.", ToolTipIcon.Error);
+            if (crashed) icon.ShowBalloonTip(10000, "The model stopped", "Right-click the icon and choose Show model log. If memory ran out, download the model again and choose to remember less.", ToolTipIcon.Error);
             if (!ready && PortOpen())
             {
                 ready = true;

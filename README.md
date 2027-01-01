@@ -76,20 +76,30 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 - The tray app connects to Odysseus on your own PC and, for the model download, to `huggingface.co`. It has no analytics or update checks. If your Odysseus `.env` holds an `HF_TOKEN`, it is sent to Hugging Face with the download.
 - Installing Odysseus or llama.cpp downloads them through `winget`, GitHub and the Python package index. Those programs have their own installers and terms. Odysseus downloads more components on its first start.
 
-## Get the model
+## Download the model
 
-On first run a window offers to download Ajax. Pick **Standard** if unsure and press **Download**. If llama.cpp is missing, the app asks to install it. The tool router is not included; Cookbook can start it.
+On first run a window offers to download Ajax. Pick **Standard** if unsure and press **Download**. To download nothing for now, pick **Skip** and press **Continue**; the tray menu has **Download the Ajax model...** for when you want it. If llama.cpp is missing, the app asks to install it. The app does not include the tool router; start it from Cookbook.
 
 The tray looks for your Odysseus in the usual folders and in Docker. If it finds none, you can pick the folder or install Odysseus.
 
+## Add a Hugging Face token
+
+The installer window has an optional box for one. Leave it empty to skip, or make one:
+
+1. Open [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens) and sign in.
+2. Press **Create new token**, choose **Read** (or **Read-Only**) and name it.
+3. Copy it and paste it into the box.
+
+Setup saves the token in the `.env` file of your Odysseus folder. Do not share it. You can delete it on the same Hugging Face page.
+
 ## Uninstall
 
-Right-click the tray icon, choose **Settings...**, then press **Uninstall...**. Windows **Installed apps** and the setup file lead to the same button. You get two choices:
+Right-click the tray icon, choose **Change settings...**, then press **Uninstall...**. Windows **Installed apps** and the setup file lead to the same button. You get two choices:
 
 - **Only the tray icon and widget** (default): Odysseus, chats and models stay.
 - **Everything**: also deletes the Odysseus folder, your chats and account, the Ajax model and, for Docker installs, its containers, images and volumes. This cannot be undone. Git, Python, Docker and llama.cpp stay.
 
-## Docker installations
+## Run it with Docker
 
 - A model downloaded by the tray runs on Windows itself, and Odysseus in Docker reaches it at `host.docker.internal`.
 
