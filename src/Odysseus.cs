@@ -16,9 +16,11 @@ using System.Globalization;
 using System.Reflection;
 using System.Text.RegularExpressions;
 
-[assembly: AssemblyTitle("Odysseus Quick Installer")]
+[assembly: AssemblyTitle("Odysseus Companion")]
 [assembly: AssemblyVersion("0.1.25.0")]
-[assembly: AssemblyProduct("Odysseus Quick Installer (unofficial)")]
+[assembly: AssemblyProduct("Odysseus Companion (unofficial)")]
+[assembly: AssemblyCompany("Luiz Pellizzaro")]
+[assembly: AssemblyCopyright("Copyright 2027 Luiz Pellizzaro")]
 
 public static partial class Tray
 {
@@ -222,8 +224,60 @@ public static partial class Tray
         return float.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : -1;
     }
 
+    static bool noNvidia;
+
+    // The card with the most memory of its own, from what its driver writes to the registry.
+    public static string FindCard(out float gigabytes)
+    {
+        string name = ""; gigabytes = 0;
+        try
+        {
+            using (var cards = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"))
+                foreach (string sub in cards.GetSubKeyNames())
+                {
+                    if (!Regex.IsMatch(sub, @"^\d{4}$")) continue;
+                    try
+                    {
+                        using (var card = cards.OpenSubKey(sub))
+                        {
+                            object size = card.GetValue("HardwareInformation.qwMemorySize");
+                            float gb = size is long ? (long)size / 1073741824f : 0;
+                            if (gb > gigabytes) { gigabytes = gb; name = card.GetValue("DriverDesc") as string ?? ""; }
+                        }
+                    }
+                    catch { }
+                }
+        }
+        catch { }
+        return name;
+    }
+
+    // Windows' own counters, the ones Task Manager shows; they work for AMD and Intel too.
+    static void ReadAnyGpu(Stats s)
+    {
+        float total;
+        if (FindCard(out total) == "") return;
+        var engines = new Dictionary<string, float>();
+        using (var search = new ManagementObjectSearcher("SELECT Name, UtilizationPercentage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine WHERE UtilizationPercentage > 0"))
+            foreach (ManagementObject o in search.Get())
+            {
+                string name = Convert.ToString(o["Name"]);
+                int at = name.IndexOf("luid");
+                string engine = at < 0 ? name : name.Substring(at); // the same engine, whichever program uses it
+                float sum;
+                engines.TryGetValue(engine, out sum);
+                engines[engine] = sum + Convert.ToSingle(o["UtilizationPercentage"]);
+            }
+        float busy = 0, used = 0;
+        foreach (float v in engines.Values) busy = Math.Max(busy, v);
+        using (var search = new ManagementObjectSearcher("SELECT DedicatedUsage FROM Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory"))
+            foreach (ManagementObject o in search.Get()) used = Math.Max(used, Convert.ToSingle(o["DedicatedUsage"]) / 1073741824f);
+        s.VramUsed = used; s.VramTotal = total; s.Gpu = Math.Min(100, busy);
+    }
+
     static void ReadGpu(Stats s)
     {
+        if (noNvidia) { try { ReadAnyGpu(s); } catch { } return; }
         try
         {
             var info = new ProcessStartInfo("nvidia-smi", "--query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits");
@@ -239,6 +293,7 @@ public static partial class Tray
                 s.Temp = Number(f[3]); s.Power = Number(f[4]);
             }
         }
+        catch (System.ComponentModel.Win32Exception) { noNvidia = true; } // no NVIDIA driver on this PC
         catch { }
     }
 
@@ -322,7 +377,7 @@ public static partial class Tray
             if (compact)
             {
                 var n = CultureInfo.InvariantCulture;
-                g.DrawString(s.Gpu >= 0 ? "VRAM " + s.VramUsed.ToString("0.0", n) + " / " + s.VramTotal.ToString("0.0", n) + " GB" : "No NVIDIA data", text, dim, 16, y);
+                g.DrawString(s.Gpu >= 0 ? "VRAM " + s.VramUsed.ToString("0.0", n) + " / " + s.VramTotal.ToString("0.0", n) + " GB" : "No GPU data", text, dim, 16, y);
                 g.DrawString(s.Speed >= 0 ? s.Speed.ToString("0.0", n) + " tok/s" : "", text, fore, new RectangleF(16, y, 228, 18), right);
                 using (var p = Round(new RectangleF(16, 82, 228, 4), 2)) g.FillPath(track, p);
                 float used = s.Gpu >= 0 && s.VramTotal > 0 ? 228 * Math.Min(1, s.VramUsed / s.VramTotal) : 0;
@@ -340,8 +395,8 @@ public static partial class Tray
             };
             var c = CultureInfo.InvariantCulture;
             bool gpu = s.Gpu >= 0;
-            bar("GPU", gpu ? s.Gpu.ToString("0", c) + "%" : "no NVIDIA data", s.Gpu / 100f);
-            bar("VRAM", gpu ? s.VramUsed.ToString("0.0", c) + " / " + s.VramTotal.ToString("0.0", c) + " GB" : "-", gpu ? s.VramUsed / s.VramTotal : 0);
+            bar("GPU", gpu ? s.Gpu.ToString("0", c) + "%" : "no data", s.Gpu / 100f);
+            bar("VRAM", gpu ? s.VramUsed.ToString("0.0", c) + " / " + s.VramTotal.ToString("0.0", c) + " GB" : "-", gpu && s.VramTotal > 0 ? s.VramUsed / s.VramTotal : 0);
             bar("RAM", s.RamUsed.ToString("0.0", c) + " / " + s.RamTotal.ToString("0.0", c) + " GB", s.RamTotal > 0 ? s.RamUsed / s.RamTotal : 0);
             bar("CPU", s.Cpu.ToString("0", c) + "%", s.Cpu / 100f);
             Action<string, string> row = delegate(string label, string value)
@@ -483,7 +538,7 @@ public static partial class Tray
     static int Prepare()
     {
         string found = Locate(true);
-        if (found == null) return 1;
+        if (found == null) return restartFirst ? 3 : 1;
         if (!finishShown)
         {
             docker = found.StartsWith("docker|");
@@ -499,14 +554,52 @@ public static partial class Tray
         return openAfter ? 0 : 2; // setup reads this to decide whether to open the app
     }
 
-    static bool RunSetup()
+    // Shows a small window while something slow runs, so that the screen never seems stuck.
+    public static void WhileBusy(string text, Action work)
+    {
+        float k;
+        using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
+        Exception problem = null;
+        using (var form = new Form { Text = Title, FormBorderStyle = FormBorderStyle.FixedDialog, ControlBox = false,
+            StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10.5f), AutoScaleMode = AutoScaleMode.None })
+        {
+            form.ClientSize = new Size((int)(420 * k), (int)(142 * k));
+            var title = new SmoothLabel { Text = "Checking your PC", Font = UiFont(16f, FontStyle.Bold), UseCompatibleTextRendering = true };
+            title.SetBounds((int)(22 * k), (int)(18 * k), (int)(380 * k), (int)(36 * k));
+            var note = new Label { Text = text, ForeColor = Dim };
+            note.SetBounds((int)(25 * k), (int)(58 * k), (int)(380 * k), (int)(24 * k));
+            var bar = new BusyBar();
+            bar.SetBounds((int)(26 * k), (int)(98 * k), (int)(368 * k), (int)(10 * k));
+            form.Controls.AddRange(new Control[] { title, note, bar });
+            bool done = false;
+            form.FormClosing += delegate(object o, FormClosingEventArgs e) { if (!done && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
+            form.Shown += delegate
+            {
+                int dark = 1; DwmSetWindowAttribute(form.Handle, 20, ref dark, 4);
+                form.TopMost = true; form.TopMost = false; form.Activate();
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try { work(); } catch (Exception ex) { problem = ex; }
+                    form.BeginInvoke((Action)delegate { done = true; form.Close(); });
+                });
+            };
+            form.ShowDialog();
+        }
+        if (problem != null) throw new InvalidOperationException(problem.Message, problem);
+    }
+
+    static bool restartFirst; // WSL 2 waits for a restart
+
+    static bool RunSetup(out bool inDocker)
     {
         string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "odysseus");
+        WhileBusy("Looking for the programs Odysseus needs.", delegate { SetupWizard.found = SetupWizard.Look(); });
         using (var wizard = new SetupWizard(home))
         {
             wizard.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             wizard.ShowDialog();
             if (wizard.Succeeded) { finishShown = true; openAfter = wizard.OpenNow; }
+            inDocker = wizard.UsesDocker && (wizard.Succeeded || wizard.NeedsRestart);
             return wizard.Succeeded;
         }
     }
@@ -671,11 +764,12 @@ echo wait >> $d/start.sh
             var saved = File.ReadAllText(config).Trim().Split('|');
             if (saved.Length == 2 && Directory.Exists(saved[1]) && (saved[0] == "docker" || Installed(saved[1]))) return saved[0] + "|" + saved[1];
         }
-        string found = Detect();
+        string found = null;
+        WhileBusy("Looking for Odysseus on this PC.", delegate { found = Detect(); });
         while (found == null)
         {
-            var answer = Box.Show("Could not find Odysseus on this PC.\n\nInstall it now, or show the app where you keep it.",
-                "Odysseus Quick Installer", MessageBoxButtons.YesNoCancel, "Install Odysseus", "Choose folder", "Cancel");
+            var answer = Box.Show("Odysseus is not on this PC yet.\n\nInstall it now. If you already have it, choose its folder.",
+                Title, MessageBoxButtons.YesNoCancel, "Install Odysseus", "Choose folder", "Cancel");
             if (answer == DialogResult.Cancel) return null;
             if (answer == DialogResult.No)
                 using (var pick = new FolderBrowserDialog())
@@ -684,19 +778,22 @@ echo wait >> $d/start.sh
                     if (pick.ShowDialog() != DialogResult.OK) continue;
                     if (Installed(pick.SelectedPath)) found = "native|" + pick.SelectedPath;
                     else if (File.Exists(Path.Combine(pick.SelectedPath, "docker-compose.yml"))) found = "docker|" + pick.SelectedPath;
-                    else Box.Show("That folder does not hold a fully installed Odysseus.", "Odysseus Quick Installer");
+                    else Box.Show("That folder does not hold a fully installed Odysseus.", Title);
                 }
             else if (answer == DialogResult.Yes)
             {
                 string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "odysseus");
-                if (RunSetup() && Installed(home)) found = "native|" + home;
+                bool inDocker;
+                if (!RunSetup(out inDocker)) { if (inDocker) { restartFirst = true; return null; } }
+                else if (inDocker) found = "docker|" + home;
+                else if (Installed(home)) found = "native|" + home;
             }
         }
         if (found != null)
         {
             File.WriteAllText(config, found);
             if (!duringSetup) Box.Show("Connected. This app now controls the Odysseus that " + (found.StartsWith("docker") ? "runs in Docker" : "runs directly on Windows") + " from:\n" + found.Split('|')[1] +
-                "\n\nFind the tray icon next to the clock; click the ^ arrow if it hides.", "Odysseus Quick Installer");
+                "\n\nFind the tray icon next to the clock; click the ^ arrow if it hides.", Title);
         }
         return found;
     }
@@ -768,8 +865,8 @@ echo wait >> $d/start.sh
         Run("docker", "info", null, null, 20000, out code);
         if (code != 0)
         {
-            string desktop = Path.Combine(Environment.GetEnvironmentVariable("ProgramFiles"), "Docker\\Docker\\Docker Desktop.exe");
-            if (File.Exists(desktop)) Process.Start(desktop);
+            string desktop = SetupWizard.FindDockerDesktop();
+            if (desktop != null) Process.Start(desktop);
             for (int i = 0; i < 40 && code != 0; i++) { Thread.Sleep(3000); Run("docker", "info", null, null, 10000, out code); }
             if (code != 0) return "Docker is not running.";
         }
@@ -946,8 +1043,8 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
     public class ModelSetup : Form
     {
         readonly RadioButton small, large;
-        readonly RadioButton longChats;
-        readonly Panel memory;
+        readonly RadioButton longChats, onCard, onCpu;
+        readonly Panel memory, place;
         readonly Label state;
         readonly RoundBar bar;
         readonly Button go, later;
@@ -964,7 +1061,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             BackColor = Back; ForeColor = Fore;
             Font = UiFont(10.5f);
             AutoScaleMode = AutoScaleMode.None;
-            ClientSize = new Size((int)(440 * k), (int)(408 * k));
+            ClientSize = new Size((int)(440 * k), (int)(504 * k));
             Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
             {
                 c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
@@ -982,29 +1079,42 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             put(question, 24, 188, 396, 26);
             memory = new Panel();
             longChats = new DarkRadio { Text = "A lot (recommended)", Checked = true };
-            var shortChats = new DarkRadio { Text = "Less, to save graphics memory" };
+            var shortChats = new DarkRadio { Text = "Less, to save memory" };
             longChats.SetBounds((int)(2 * k), 0, (int)(390 * k), (int)(26 * k));
             shortChats.SetBounds((int)(2 * k), (int)(28 * k), (int)(390 * k), (int)(26 * k));
             memory.Controls.Add(longChats); memory.Controls.Add(shortChats);
             put(memory, 24, 216, 394, 56);
+            var where = Section("Choose what runs it");
+            put(where, 24, 284, 396, 26);
+            place = new Panel();
+            float gb;
+            string card = FindCard(out gb);
+            onCard = new DarkRadio { Text = card == "" ? "Graphics card" : card + ", " + gb.ToString("0") + " GB" };
+            onCpu = new DarkRadio { Text = "Processor and RAM, slower" };
+            // The smaller model takes about 7 GB.
+            onCpu.Checked = card != "" && gb < 7.5f; onCard.Checked = !onCpu.Checked;
+            onCard.SetBounds((int)(2 * k), 0, (int)(390 * k), (int)(26 * k));
+            onCpu.SetBounds((int)(2 * k), (int)(28 * k), (int)(390 * k), (int)(26 * k));
+            place.Controls.Add(onCard); place.Controls.Add(onCpu);
+            put(place, 24, 312, 394, 56);
             bar = new RoundBar { Visible = false };
-            put(bar, 26, 288, 388, 8);
+            put(bar, 26, 384, 388, 8);
             state = new Label();
-            put(state, 24, 304, 394, 40);
+            put(state, 24, 400, 394, 40);
             go = new RoundButton { Text = "Download", BackColor = Accent, ForeColor = Back };
             later = new RoundButton { Text = "Cancel", BackColor = Hover, Visible = false };
-            put(go, 306, 356, 110, 34);
-            put(later, 186, 356, 110, 34);
+            put(go, 306, 452, 110, 34);
+            put(later, 186, 452, 110, 34);
             later.Click += delegate { Close(); };
             skip.CheckedChanged += delegate
             {
-                question.Visible = memory.Visible = !skip.Checked;
+                question.Visible = memory.Visible = where.Visible = place.Visible = !skip.Checked;
                 go.Text = skip.Checked ? "Continue" : "Download";
                 state.Text = skip.Checked ? "Get it later: right-click the tray icon." : "";
             };
             FormClosing += delegate(object o, FormClosingEventArgs e)
             {
-                if (working && e.CloseReason == CloseReason.UserClosing && Box.Show("Stop downloading? Next time it continues where it stopped.", "Odysseus Quick Installer",
+                if (working && e.CloseReason == CloseReason.UserClosing && Box.Show("Stop downloading? Next time it continues where it stopped.", Title,
                         MessageBoxButtons.YesNo, "Stop", "Keep downloading") != DialogResult.Yes) { e.Cancel = true; return; }
                 cancel = true;
             };
@@ -1015,21 +1125,22 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
                 if (skip.Checked) { Close(); return; }
                 if (Running().Count > 0 || ContainerModels().Count > 0)
                 {
-                    Box.Show("A model is still running. Right-click the tray icon, choose Stop model, then press Download again.", "Odysseus Quick Installer");
+                    Box.Show("A model is still running. Right-click the tray icon, choose Stop model, then press Download again.", Title);
                     return;
                 }
                 string llama = FindLlama();
                 if (llama == null)
                 {
-                    if (Box.Show("You need llama.cpp, a free program, to run the model.\n\nInstall it now? A black window opens. Type Y there if it asks you to agree, and wait until it closes.",
-                            "Odysseus Quick Installer", MessageBoxButtons.YesNo, "Install llama.cpp", "Cancel") != DialogResult.Yes) return;
+                    if (Box.Show("You need llama.cpp, a free program, to run the model.\n\nInstall it now?",
+                            Title, MessageBoxButtons.YesNo, "Install llama.cpp", "Cancel") != DialogResult.Yes) return;
                 }
                 working = true; cancel = false;
-                go.Enabled = small.Enabled = large.Enabled = skip.Enabled = memory.Enabled = false;
+                go.Enabled = small.Enabled = large.Enabled = skip.Enabled = memory.Enabled = place.Enabled = false;
                 later.Visible = bar.Visible = true;
                 bool q8 = large.Checked;
                 int ctx = longChats.Checked ? 65536 : 32768;
-                var worker = new Thread(delegate() { Work(llama, q8, ctx, done); });
+                bool cpu = onCpu.Checked;
+                var worker = new Thread(delegate() { Work(llama, q8, ctx, cpu, done); });
                 worker.IsBackground = true;
                 worker.Start();
             };
@@ -1041,7 +1152,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             catch { }
         }
 
-        void Work(string llama, bool q8, int ctx, Action done)
+        void Work(string llama, bool q8, int ctx, bool cpu, Action done)
         {
             try
             {
@@ -1054,8 +1165,9 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
                         Run("powershell.exe", SetupWizard.GetWinget, null, null, 900000, out wingetExit);
                         if (!SetupWizard.HaveWinget()) throw new IOException(SetupWizard.NoWinget);
                     }
-                    Say("Installing llama.cpp. Watch the black window...", -1);
-                    using (var w = Process.Start(SetupWizard.WingetPath(), "install --id ggml.llamacpp -e --source winget")) w.WaitForExit();
+                    Say("Installing llama.cpp. This takes a few minutes...", -1);
+                    int installed;
+                    Run(SetupWizard.WingetPath(), "install --id ggml.llamacpp -e --source winget --silent --disable-interactivity --accept-source-agreements --accept-package-agreements", null, null, 1200000, out installed);
                     llama = FindLlama();
                     if (llama == null) throw new IOException("llama.cpp is still missing. Restart your PC and try again.");
                 }
@@ -1111,7 +1223,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
                 string f = folder + "\\";
                 string args = "--model \"" + f + model + "\" --lora \"" + f + "ajax-adapter-f32.gguf\" --slot-save-path \"" + folder + "\"" +
                     " --mmproj \"" + f + "mmproj-ajax-f16.gguf\" --image-max-tokens 1024 --jinja --host 127.0.0.1 --port " + port +
-                    " -ngl 99 -c " + ctx + " --temp 1.0 --spec-type draft-mtp --spec-draft-n-max 3 --alias Ajax";
+                    (cpu ? " --device none -ngl 0 --no-mmproj-offload" : " -ngl 99") + " -c " + ctx + " --temp 1.0 --spec-type draft-mtp --spec-draft-n-max 3 --alias Ajax";
                 File.WriteAllText(Path.Combine(appDir, "tray-model.txt"), llama + "\t" + args + "\r\n");
                 File.Delete(Path.Combine(appDir, "docker-model-user.txt"));
 
@@ -1135,7 +1247,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
                 BeginInvoke((Action)delegate
                 {
                     state.Text = message; later.Text = "Close"; working = false;
-                    Box.Show(message, "Odysseus Quick Installer");
+                    Box.Show(message, Title);
                     if (done != null) done();
                 });
             }
@@ -1148,7 +1260,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
                     BeginInvoke((Action)delegate
                     {
                         state.Text = ex is WebException ? "Could not reach Hugging Face. Check your internet and try again." : "Problem: " + ex.Message;
-                        go.Enabled = small.Enabled = large.Enabled = memory.Enabled = true;
+                        go.Enabled = small.Enabled = large.Enabled = memory.Enabled = place.Enabled = true;
                         foreach (Control c in Controls) if (c is RadioButton) c.Enabled = true;
                         later.Text = "Close";
                     });
@@ -1184,14 +1296,126 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         if (Directory.Exists(path)) left.Add(path);
     }
 
+    static readonly string[] ExtraNames = { "Git", "Python 3.12", "llama.cpp", "FFmpeg", "winget", "Browser and download caches", "Docker Desktop, with all its containers" };
+
+    static bool WingetHas(string package)
+    {
+        string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft\\WinGet\\Packages");
+        return Directory.Exists(folder) && Directory.GetDirectories(folder, package + "*").Length > 0;
+    }
+
+    // Removes the ticked programs. winget goes last, because it removes the others.
+    // One line of the list shown after an uninstall.
+    public class Checked { public string Name, Status; public int State; } // 0 removed, 1 still here, 2 was not there
+    public static List<Checked> report;
+
+    static bool ExtraThere(int i)
+    {
+        string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        switch (i)
+        {
+            case 0: return SetupWizard.FindGit() != null;
+            case 1: return SetupWizard.FindPython() != null;
+            case 2: return FindLlama() != null;
+            case 3: return WingetHas("Gyan.FFmpeg");
+            case 4: return SetupWizard.HaveWinget();
+            case 5: return Directory.Exists(Path.Combine(user, ".agent-browser")) || Directory.Exists(Path.Combine(local, "pip\\Cache")) ||
+                           Directory.Exists(Path.Combine(Path.GetTempPath(), "fastembed_cache"));
+            default: return SetupWizard.FindDockerDesktop() != null;
+        }
+    }
+
+    static bool AnyShortcut()
+    {
+        foreach (var place in new Environment.SpecialFolder[] { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.Programs })
+            if (File.Exists(LinkPath(place, AppName))) return true;
+        using (var run = Registry.CurrentUser.OpenSubKey(RunKey)) return run != null && run.GetValue("OdysseusTray") != null;
+    }
+
+    static bool AppListed() { using (var key = Registry.CurrentUser.OpenSubKey(UninstallKey)) return key != null; }
+
+    static bool ContainerThere() { FindContainer(); return container != ""; }
+
+    // Everything this uninstall should take away, each with a way to see whether it is there.
+    static List<KeyValuePair<string, Func<bool>>> ToRemove(bool everything, bool wasDocker, bool[] chosen)
+    {
+        var all = new List<KeyValuePair<string, Func<bool>>>();
+        Action<string, Func<bool>> add = delegate(string name, Func<bool> there) { all.Add(new KeyValuePair<string, Func<bool>>(name, there)); };
+        if (everything)
+        {
+            add("Odysseus, with chats and settings", delegate { return Directory.Exists(repo); });
+            if (wasDocker) add("Odysseus containers", ContainerThere);
+            add("Ajax model", delegate { return AjaxFolders().Count > 0; });
+        }
+        add("Tray app and widget", AppListed);
+        add("Shortcuts and startup entry", AnyShortcut);
+        foreach (int i in new int[] { 0, 1, 2, 3, 5, 6, 4 })
+        {
+            int which = i;
+            if (chosen[i]) add(i == 6 ? "Docker Desktop" : ExtraNames[i], delegate { return ExtraThere(which); });
+        }
+        return all;
+    }
+
+    // Looks at every item again; slow uninstallers get a little more time.
+    static List<Checked> CheckRemoved(List<KeyValuePair<string, Func<bool>>> items, bool[] had, List<string> left)
+    {
+        var list = new List<Checked>();
+        var end = DateTime.UtcNow.AddSeconds(30);
+        for (int i = 0; i < items.Count; i++)
+        {
+            bool still = had[i] && items[i].Value();
+            while (still && DateTime.UtcNow < end) { Thread.Sleep(1000); still = items[i].Value(); }
+            bool program = Array.IndexOf(ExtraNames, items[i].Key) >= 0 && items[i].Key != ExtraNames[5] || items[i].Key == "Docker Desktop";
+            list.Add(new Checked { Name = items[i].Key, State = still ? 1 : had[i] ? 0 : 2,
+                Status = still ? (program ? "Still here. Open Settings, Apps" : "Still here") : had[i] ? "Removed" : "Was not there" });
+        }
+        foreach (string path in left) list.Add(new Checked { Name = path, State = 1, Status = "Delete by hand" });
+        return list;
+    }
+
+    static void RemoveExtras(bool[] chosen, List<string> left, Action<string> say)
+    {
+        int code;
+        int[] slots = { 0, 1, 2, 3, 6 };
+        string[] ids = { "Git.Git", "Python.Python.3.12", "ggml.llamacpp", "Gyan.FFmpeg", "Docker.DockerDesktop" };
+        for (int i = 0; i < ids.Length; i++)
+        {
+            string name = i == 4 ? "Docker Desktop" : ExtraNames[slots[i]];
+            if (!chosen[slots[i]] || !ExtraThere(slots[i])) continue;
+            say("Removing " + name + "; accept the Windows prompt if one appears");
+            Run(SetupWizard.WingetPath(), "uninstall --id " + ids[i] + " -e --silent --disable-interactivity --accept-source-agreements --source winget", Path.GetTempPath(), null, 600000, out code);
+            // Some uninstallers go on after winget returns.
+            for (int wait = 0; wait < 30 && ExtraThere(slots[i]); wait++) Thread.Sleep(code == 0 ? 2000 : 100);
+        }
+        string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        if (chosen[5])
+        {
+            say("Deleting the browser and download caches");
+            RemoveFolder(Path.Combine(user, ".agent-browser"), left);
+            RemoveFolder(Path.Combine(local, "pip\\Cache"), left);
+            RemoveFolder(Path.Combine(Path.GetTempPath(), "fastembed_cache"), left);
+        }
+        if (chosen[4])
+        {
+            say("Removing winget");
+            if (SetupWizard.HaveWinget())
+            {
+                Run("powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"Get-AppxPackage Microsoft.DesktopAppInstaller | Remove-AppxPackage\"", Path.GetTempPath(), null, 300000, out code);
+            }
+            // What setup adds to PowerShell to install winget.
+            RemoveFolder(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "WindowsPowerShell\\Modules\\Microsoft.WinGet.Client"), left);
+            RemoveFolder(Path.Combine(local, "PackageManagement\\ProviderAssemblies\\nuget"), left);
+        }
+    }
+
     // 0 = cancel, 1 = tray and widget only, 2 = everything
-    public static Form RemoveForm(string folder, out RadioButton all, out CheckBox sure)
+    public static Form RemoveForm(string folder, out RadioButton all, out CheckBox sure, out CheckBox[] extras)
     {
         float k;
         using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
         var form = new Form { Text = "Uninstall", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
             StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10.5f), AutoScaleMode = AutoScaleMode.None };
-        form.ClientSize = new Size((int)(500 * k), (int)(422 * k));
         Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
         {
             c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
@@ -1202,21 +1426,37 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         bool found = folder != null;
         var everything = new DarkRadio { Text = "Remove everything", Checked = found, Enabled = found, Font = UiFont(11.5f, FontStyle.Bold) };
         put(everything, 26, 74, 460, 26);
-        put(new Label { Text = !found ? "Could not find an Odysseus folder." :
+        var what = new Label { Text = !found ? "Could not find an Odysseus folder." :
             "Deletes Odysseus, the tray icon, the widget, your chats, account, settings, the Ajax model and this folder for good:\n" + folder +
-            "\nIf you use Docker, it also deletes containers, images and stored data.\nKeeps Git, Python, Docker and llama.cpp installed.", ForeColor = Dim }, 46, 102, 440, 130);
+            "\nIf you use Docker, it also deletes containers, images and stored data.", ForeColor = Dim, Font = form.Font };
+        // A long folder name wraps, so everything below moves with the text.
+        int shift = (int)(what.GetPreferredSize(new Size((int)(440 * k), 0)).Height / k) + 12 - 120;
+        put(what, 46, 102, 440, shift + 112);
+        form.ClientSize = new Size((int)(500 * k), (int)((588 + shift) * k));
         var agree = new DarkCheck { Text = "I understand I cannot undo this", Enabled = found };
-        put(agree, 46, 238, 440, 26);
+        put(Section("Also remove shared programs"), 44, 222 + shift, 440, 26);
+        put(new Label { Text = "Other apps on this PC may need them.", ForeColor = Dim }, 46, 248 + shift, 440, 22);
+        extras = new CheckBox[ExtraNames.Length];
+        for (int i = 0; i < extras.Length; i++)
+        {
+            extras[i] = new DarkCheck { Text = ExtraNames[i] };
+            put(extras[i], 46 + i % 2 * 190, 274 + shift + i / 2 * 28, i == 6 ? 440 : i % 2 == 0 ? 180 : 250, 26);
+        }
+        var ticks = extras;
+        put(agree, 46, 400 + shift, 440, 26);
         var only = new DarkRadio { Text = "Keep Odysseus", Checked = !found, Font = UiFont(11.5f, FontStyle.Bold) };
-        put(only, 26, 286, 460, 26);
-        put(new Label { Text = "Removes only the tray icon and widget. Your chats and models stay.", ForeColor = Dim }, 46, 314, 440, 22);
+        put(only, 26, 448 + shift, 460, 26);
+        put(new Label { Text = "Removes only the tray icon and widget. Your chats and models stay.", ForeColor = Dim }, 46, 476 + shift, 440, 22);
         var go = new RoundButton { Text = "Uninstall", DialogResult = DialogResult.OK, BackColor = Accent, ForeColor = Back };
         var cancel = new RoundButton { Text = "Cancel", DialogResult = DialogResult.Cancel, BackColor = Hover };
-        put(go, 262, 366, 110, 34);
-        put(cancel, 382, 366, 94, 34);
+        put(go, 262, 532 + shift, 110, 34);
+        put(cancel, 382, 532 + shift, 94, 34);
         form.CancelButton = cancel;
         go.Enabled = !found; // "everything" waits for the tick
-        everything.CheckedChanged += delegate { agree.Enabled = everything.Checked; agree.Checked = false; go.Enabled = !everything.Checked; };
+        everything.CheckedChanged += delegate { agree.Enabled = everything.Checked; agree.Checked = false; go.Enabled = !everything.Checked;
+            // An Odysseus that stays still needs these programs.
+            foreach (var c in ticks) { c.Enabled = everything.Checked; if (!c.Enabled) c.Checked = false; }
+        };
         agree.CheckedChanged += delegate { go.Enabled = !everything.Checked || agree.Checked; };
         all = everything; sure = agree;
         return form;
@@ -1247,6 +1487,38 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             }
         }
     }
+
+    // The checked items, with a mark and a word for each; scrolls when it gets long.
+    static Panel ReportList(List<Checked> items, float k, Font font)
+    {
+        var outer = new Panel { AutoScroll = true };
+        var rows = new SmoothPanel { Size = new Size((int)(436 * k), (int)(items.Count * 26 * k)) };
+        rows.Paint += delegate(object o, PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            for (int i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                float x = 3 * k, y = i * 26 * k + 6 * k;
+                using (var pen = new Pen(item.State == 1 ? Accent : item.State == 0 ? Good : Dim, 2 * k))
+                {
+                    if (item.State == 0) g.DrawLines(pen, new PointF[] { new PointF(x, y + 7 * k), new PointF(x + 4 * k, y + 11 * k), new PointF(x + 12 * k, y + 2 * k) });
+                    else if (item.State == 1) { g.DrawLine(pen, x + k, y + 2 * k, x + 11 * k, y + 12 * k); g.DrawLine(pen, x + 11 * k, y + 2 * k, x + k, y + 12 * k); }
+                    else g.DrawLine(pen, x + k, y + 7 * k, x + 11 * k, y + 7 * k);
+                }
+                int top = (int)(i * 26 * k), high = (int)(26 * k), word = (int)((item.State == 1 ? 220 : 110) * k);
+                TextRenderer.DrawText(g, item.Status, font, new Rectangle(rows.Width - word, top, word, high), item.State == 1 ? Accent : Dim,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(g, item.Name, font, new Rectangle((int)(24 * k), top, rows.Width - word - (int)(28 * k), high), item.State == 2 ? Dim : Fore,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.PathEllipsis);
+            }
+        };
+        outer.Controls.Add(rows);
+        return outer;
+    }
+
+    static readonly Color Good = Color.FromArgb(120, 190, 140);
 
     public class RemovalWindow : Form
     {
@@ -1292,8 +1564,17 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
                         title.Text = good ? "Uninstall finished" : "Uninstall stopped";
                         title.Top = (int)(24 * k);
                         bar.Visible = false; keep.Visible = false;
-                        now.SetBounds((int)(24 * k), (int)(84 * k), (int)(452 * k), (int)(264 * k));
+                        bool list = good && report != null;
+                        now.SetBounds((int)(24 * k), (int)((list ? 64 : 84) * k), (int)(452 * k), (int)((list ? 24 : 264) * k));
                         now.Text = result;
+                        if (list)
+                        {
+                            // Grow for a long list; only an unusual one scrolls.
+                            int more = Math.Max(0, Math.Min(report.Count, 15) * 26 - 256);
+                            ClientSize = new Size(ClientSize.Width, (int)((422 + more) * k));
+                            close.Top = (int)((366 + more) * k);
+                            put(ReportList(report, k, Font), 24, 98, 456, 258 + more);
+                        }
                         close.Visible = true; AcceptButton = close; close.Focus();
                     });
                 });
@@ -1502,7 +1783,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
     {
         float k;
         using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
-        var form = new Form { Text = setup ? "Odysseus Quick Installer Setup" : "Settings", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+        var form = new Form { Text = setup ? SetupName + " Setup" : "Settings", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
             StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10.5f), AutoScaleMode = AutoScaleMode.None };
         form.ClientSize = new Size((int)(460 * k), (int)(446 * k));
         Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
@@ -1514,8 +1795,8 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         using (var key = Registry.CurrentUser.OpenSubKey(UninstallKey)) if (key != null) installed = key.GetValue("DisplayVersion") as string;
         bool newer = installed != Version;
         System.Version had;
-        bool older = newer && System.Version.TryParse(installed ?? "", out had) && had > new System.Version(Version);
-        put(new SmoothLabel { Text = !setup ? "Settings" : older ? "Install an older version" : newer ? "Update Odysseus Quick Installer" : "Reinstall or change settings", Font = UiFont(18f, FontStyle.Bold), UseCompatibleTextRendering = true }, 24, 14, 420, 42);
+        bool older = newer && System.Version.TryParse(installed ?? "", out had) && had > new System.Version(Version.Split('-')[0]);
+        put(new SmoothLabel { Text = !setup ? "Settings" : older ? "Install an older version" : newer ? "Update " + AppName : "Reinstall or change settings", Font = UiFont(18f, FontStyle.Bold), UseCompatibleTextRendering = true }, 24, 14, 420, 42);
         put(new Label { Text = !setup ? "Choose how the app should behave, then press Save." : older ? "You have " + installed + ". This setup holds " + Version + "." : newer ? "Check your settings, then press Update." : "You already have this version. Reinstalling repairs it.", ForeColor = Dim }, 24, 58, 420, 24);
         string[] names = { "Open when Windows starts", "Show on the desktop", "Shrink to a small size", "Keep above other windows",
             "Put a shortcut on the desktop", "List it in the Start menu" };
@@ -1557,7 +1838,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         Environment.SpecialFolder[] folders = { Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolder.Programs };
         for (int i = 0; i < 2; i++)
         {
-            string link = LinkPath(folders[i], "Odysseus Quick Installer");
+            string link = LinkPath(folders[i], AppName);
             DropFormerShortcut(folders[i]);
             if (boxes[4 + i].Checked) MakeShortcut(link, target);
             else File.Delete(link);
@@ -1717,16 +1998,19 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         return Path.Combine(Environment.GetFolderPath(folder), name + ".lnk");
     }
 
-    const string FormerName = "Odysseus " + "Tray";
+    public const string AppName = "Odysseus Companion", SetupName = "Odysseus Quick Installer";
+    static string Title = AppName; // on message windows; setup puts its own name there
+    static readonly string[] FormerNames = { "Odysseus Tray", "Odysseus Quick Installer" };
 
     static bool HasShortcut(Environment.SpecialFolder folder)
     {
-        return File.Exists(LinkPath(folder, "Odysseus Quick Installer")) || File.Exists(LinkPath(folder, FormerName));
+        foreach (string name in FormerNames) if (File.Exists(LinkPath(folder, name))) return true;
+        return File.Exists(LinkPath(folder, AppName));
     }
 
     static void DropFormerShortcut(Environment.SpecialFolder folder)
     {
-        File.Delete(LinkPath(folder, FormerName));
+        foreach (string name in FormerNames) File.Delete(LinkPath(folder, name));
     }
 
     static object Link(string path)
@@ -1777,7 +2061,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         float k;
         using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
         var form = new Form();
-        form.Text = "Odysseus Quick Installer Setup";
+        form.Text = SetupName + " Setup";
         form.FormBorderStyle = FormBorderStyle.FixedDialog;
         form.MaximizeBox = false; form.MinimizeBox = false;
         form.StartPosition = FormStartPosition.CenterScreen;
@@ -1790,7 +2074,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
             form.Controls.Add(c);
         };
-        var title = new SmoothLabel { Text = "Odysseus Quick Installer", Font = UiFont(18f, FontStyle.Bold), UseCompatibleTextRendering = true };
+        var title = new SmoothLabel { Text = AppName, Font = UiFont(18f, FontStyle.Bold), UseCompatibleTextRendering = true };
         put(title, 24, 14, 384, 42);
         var about = new Label { Text = "Control Odysseus from an icon next to the clock and watch your PC from a desktop widget. Keeps your chats and models as they are.", ForeColor = Dim };
         put(about, 24, 60, 380, 48);
@@ -1820,8 +2104,8 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         CloseOthers();
         File.Copy(Application.ExecutablePath, target, true);
 
-        string desktop = LinkPath(Environment.SpecialFolder.DesktopDirectory, "Odysseus Quick Installer");
-        string menu = LinkPath(Environment.SpecialFolder.Programs, "Odysseus Quick Installer");
+        string desktop = LinkPath(Environment.SpecialFolder.DesktopDirectory, AppName);
+        string menu = LinkPath(Environment.SpecialFolder.Programs, AppName);
         string oldExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "odysseus\\Odysseus.exe");
         RemoveOldShortcut(target, oldExe);
         DropFormerShortcut(Environment.SpecialFolder.DesktopDirectory);
@@ -1851,9 +2135,9 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
 
         using (var k = Registry.CurrentUser.CreateSubKey(UninstallKey))
         {
-            k.SetValue("DisplayName", "Odysseus Quick Installer");
+            k.SetValue("DisplayName", AppName);
             k.SetValue("DisplayVersion", Version);
-            k.SetValue("Publisher", "Odysseus Quick Installer contributors");
+            k.SetValue("Publisher", "Luiz Pellizzaro");
             k.SetValue("DisplayIcon", target);
             k.SetValue("InstallLocation", appDir);
             k.SetValue("UninstallString", "\"" + target + "\" --uninstall");
@@ -1870,7 +2154,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         bool only;
         using (var one = new Mutex(true, "OdysseusTrayUninstall", out only))
         {
-            if (!only) { Box.Show("The uninstaller already runs.", "Odysseus Quick Installer"); return; }
+            if (!only) { Box.Show("The uninstaller already runs.", Title); return; }
             RemoveAll(target, user, config);
         }
     }
@@ -1885,15 +2169,17 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             if (saved.Length == 2) { wasDocker = saved[0] == "docker"; repo = saved[1]; }
         }
         bool everything;
-        RadioButton all; CheckBox sure;
+        RadioButton all; CheckBox sure; CheckBox[] extras;
+        var chosen = new bool[ExtraNames.Length];
         Point place;
-        using (var form = RemoveForm(LooksLikeOdysseus(repo) ? repo : null, out all, out sure))
+        using (var form = RemoveForm(LooksLikeOdysseus(repo) ? repo : null, out all, out sure, out extras))
         {
             if (form.ShowDialog() != DialogResult.OK) return;
             everything = all.Checked && sure.Checked;
+            for (int i = 0; i < chosen.Length; i++) chosen[i] = extras[i].Checked;
             place = form.Location;
         }
-        Func<Action<string>, string> work = delegate(Action<string> say) { return Remove(target, user, everything, wasDocker, say); };
+        Func<Action<string>, string> work = delegate(Action<string> say) { return Remove(target, user, everything, wasDocker, chosen, say); };
         using (var window = new RemovalWindow(work, place))
         {
             window.ShowDialog();
@@ -1908,8 +2194,13 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
     }
 
     // Does the removing. Returns what to tell the person at the end; throws if it had to stop.
-    static string Remove(string target, string user, bool everything, bool wasDocker, Action<string> say)
+    static string Remove(string target, string user, bool everything, bool wasDocker, bool[] chosen, Action<string> say)
     {
+        report = null;
+        say("Looking at what is here");
+        var items = ToRemove(everything, wasDocker, chosen);
+        var had = new bool[items.Count];
+        for (int i = 0; i < had.Length; i++) had[i] = items[i].Value();
         say("Closing the app");
         CloseOthers();
         var left = new List<string>();
@@ -1937,8 +2228,8 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         try
         {
             RemoveOldShortcut(target, Path.Combine(user, "odysseus\\Odysseus.exe"));
-            File.Delete(LinkPath(Environment.SpecialFolder.DesktopDirectory, "Odysseus Quick Installer"));
-            File.Delete(LinkPath(Environment.SpecialFolder.Programs, "Odysseus Quick Installer"));
+            File.Delete(LinkPath(Environment.SpecialFolder.DesktopDirectory, AppName));
+            File.Delete(LinkPath(Environment.SpecialFolder.Programs, AppName));
             DropFormerShortcut(Environment.SpecialFolder.DesktopDirectory);
             DropFormerShortcut(Environment.SpecialFolder.Programs);
         }
@@ -1946,8 +2237,12 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         using (var run = Registry.CurrentUser.OpenSubKey(RunKey, true)) if (run != null) run.DeleteValue("OdysseusTray", false);
         Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);
 
-        return (everything ? "Removed Odysseus and the tray app." : "Removed the tray app and widget. Kept Odysseus.") +
-            (left.Count > 0 ? "\n\nDelete these by hand:\n" + string.Join("\n", left.ToArray()) : "");
+        RemoveExtras(chosen, left, say);
+
+        say("Checking that everything is gone");
+        report = CheckRemoved(items, had, left);
+        foreach (var item in report) if (item.State == 1) return "Some items stayed. Remove them by hand.";
+        return everything ? "Checked each item again. Everything you chose is gone." : "Checked each item again. Odysseus stays.";
     }
 
     [STAThread]
@@ -1961,13 +2256,13 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         Application.ThreadException += delegate(object o, ThreadExceptionEventArgs e)
         {
             try { File.AppendAllText(Path.Combine(appDir, "error.log"), e.Exception + "\r\n"); } catch { }
-            Box.Show("That did not work: " + e.Exception.Message, "Odysseus Quick Installer");
+            Box.Show("That did not work: " + e.Exception.Message, Title);
         };
         try { Start(args); }
         catch (Exception ex)
         {
             File.WriteAllText(Path.Combine(appDir, "error.log"), ex.ToString());
-            Box.Show(ex.Message + "\n\nDetails: " + Path.Combine(appDir, "error.log"), "Odysseus Quick Installer could not start");
+            Box.Show(ex.Message + "\n\nDetails: " + Path.Combine(appDir, "error.log"), Title + " could not start");
             Environment.Exit(1);
         }
     }
@@ -1975,7 +2270,9 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
     static void Start(string[] args)
     {
         bool startup = args.Length > 0 && args[0] == "--startup";
+        SetupWizard.AddDockerPath();
         string target = Path.Combine(appDir, "OdysseusTray.exe");
+        if (!string.Equals(Application.ExecutablePath, target, StringComparison.OrdinalIgnoreCase)) Title = SetupName;
         if (args.Length > 0 && args[0] == "--uninstall") { Uninstall(target); return; }
         if (args.Length > 0 && args[0] == "--maintain") { Maintain(target); return; }
         // Run by setup before it adds anything: Odysseus comes first.
@@ -1986,7 +2283,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         var mutex = new Mutex(true, "OdysseusTray2", out first);
         if (!first)
         {
-            if (!startup) Box.Show("Odysseus Quick Installer already runs. Look for its open window, or its icon next to the clock (try the ^ arrow).", "Odysseus Quick Installer");
+            if (!startup) Box.Show(AppName + " already runs. Look for its open window, or its icon next to the clock (try the ^ arrow).", Title);
             return;
         }
 
@@ -2012,7 +2309,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
 
         var icon = new NotifyIcon();
         icon.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        icon.Text = "Odysseus Quick Installer";
+        icon.Text = AppName;
         icon.Visible = true;
 
         var marshal = new Control();
@@ -2254,7 +2551,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         menu.Items.Add(new ToolStripSeparator());
         add("Find Odysseus again next time", delegate
         {
-            if (Box.Show("This closes the app and any model or server it started. Open it again to pick your Odysseus.", "Odysseus Quick Installer",
+            if (Box.Show("This closes the app and any model or server it started. Open it again to pick your Odysseus.", Title,
                     MessageBoxButtons.YesNo, "Close app", "Cancel") != DialogResult.Yes) return;
             File.Delete(Path.Combine(dir, "install.txt")); Application.Exit();
         });

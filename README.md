@@ -2,7 +2,7 @@
 
 > **Not associated with PewDiePie.** This is an independent, unofficial project. PewDiePie did not make, review, sponsor or endorse it, and neither did the maintainers of [Odysseus](https://github.com/odysseus-dev/odysseus). Report problems with this app here, not to them.
 
-An installer that makes Odysseus, the self-hosted AI workspace, easier to set up on Windows without Docker. It also adds a tray icon, a desktop widget and an Ajax model download, and works with an existing native or Docker installation.
+An installer that makes Odysseus, the self-hosted AI workspace, easier to set up on Windows, with or without Docker. It also adds Odysseus Companion, an app with a tray icon, a desktop widget and an Ajax model download, and works with an existing native or Docker installation.
 
 ## Know this before you install
 
@@ -10,13 +10,13 @@ Without Docker, Odysseus runs as your Windows user. Its AI agent can run command
 
 To stop the agent from running commands, open **Settings > Agent Tools > Agent** in Odysseus and turn off **Run commands without a sandbox**. Odysseus turns it on by default. Chat works either way.
 
-To keep those commands in a sandbox instead, [run Odysseus in Docker](https://github.com/odysseus-dev/odysseus).
+To keep those commands in a sandbox instead, choose **In Docker, using WSL 2** during setup. It takes more disk space: Docker and Odysseus used about 31 GB on our test PC.
 
 ## What it does
 
 | Part | What it does |
 |---|---|
-| Installer | Sets up Odysseus without Docker |
+| Installer | Sets up Odysseus directly on Windows, or in Docker with WSL 2 |
 | Tray icon | Starts and stops the server and the model from the tray icon |
 | Widget | Shows GPU, memory, CPU, temperature and reply speed |
 | Model window | Downloads Ajax 9B (GGUF) from Hugging Face and adds it to Odysseus, without Cookbook |
@@ -36,7 +36,8 @@ We render these images from the app's code and fill them with sample values.
 ## What you need
 
 - 64-bit Windows 10 or 11
-- An NVIDIA GPU, if you want to see GPU, VRAM, temperature and power (the app asks `nvidia-smi`)
+- A graphics card with about 8 GB of memory or more to run Ajax on it, or enough RAM to run it on the processor, which is slower
+- An NVIDIA card, if you want the widget to show temperature and power. Other cards show use and VRAM
 - An internet connection to install Odysseus. Setup installs `winget` if Windows lacks it
 
 ## Install
@@ -45,7 +46,12 @@ We render these images from the app's code and fill them with sample values.
 2. Double-click it. Windows shows a warning because the file is not code-signed. Click **More info**, then **Run anyway**. Smart App Control can block the file with no such button.
 3. Click **Next**, tick what you want, click **Install**, then **Finish**.
 
-Setup checks for Odysseus before it adds anything. If you do not have it, choose **Install Odysseus**. An installer window lists winget, Git, Python 3.12, Odysseus and its packages, marks what you already have, and installs the rest when you press **Install**. You type no commands. The tray, widget and shortcuts are added after that. If you cancel, they are not.
+Setup checks for Odysseus before it adds anything. If you do not have it, choose **Install Odysseus**. A window then asks how to install it:
+
+- **Directly on Windows** installs Git, Python 3.12, Odysseus and its packages.
+- **In Docker, using WSL 2** installs Git, WSL 2, Docker Desktop and the Odysseus containers. If WSL 2 is missing, Windows asks for permission and needs a restart; open setup again afterwards and it continues. Docker Desktop is free for personal use, but larger companies must pay.
+
+Both install `winget` first if Windows lacks it, and keep what you already have. You type no commands. The tray, widget and shortcuts are added after that. If you cancel, they are not.
 
 ## What it changes and downloads
 
@@ -56,7 +62,7 @@ Setup checks for Odysseus before it adds anything. If you do not have it, choose
 
 ## Download the model
 
-On first run a window offers to download Ajax. Pick **Standard** if unsure and press **Download**. To download nothing for now, pick **Skip** and press **Continue**; the tray menu has **Download the Ajax model...** for when you want it. If llama.cpp is missing, the app asks to install it. The app does not include the tool router; start it from Cookbook.
+On first run a window offers to download Ajax. Pick **Standard** if unsure and press **Download**. To download nothing for now, pick **Skip** and press **Continue**; the tray menu has **Download the Ajax model...** for when you want it. **Choose what runs it** lets you pick the graphics card or the processor and RAM. If llama.cpp is missing, the app asks to install it. The app does not include the tool router; start it from Cookbook.
 
 The tray looks for your Odysseus in the usual folders and in Docker. If it finds none, you can pick the folder or install Odysseus.
 
@@ -64,8 +70,10 @@ The tray looks for your Odysseus in the usual folders and in Docker. If it finds
 
 Right-click the tray icon, choose **Change settings...**, then press **Uninstall...**. Windows **Installed apps** and the setup file lead to the same button. You get two choices:
 
-- **Remove everything** (selected when it opens): deletes Odysseus, the tray icon, the widget, your chats and account, the Ajax model and, for Docker installs, its containers, images and volumes. You tick a box to confirm, because this cannot be undone. Git, Python, Docker and llama.cpp stay.
+- **Remove everything** (selected when it opens): deletes Odysseus, the tray icon, the widget, your chats and account, the Ajax model and, for Docker installs, its containers, images and volumes. You tick a box to confirm, because this cannot be undone. You can also tick Git, Python 3.12, llama.cpp, FFmpeg, winget, the download caches and Docker Desktop. They stay unless you tick them, because other programs may use them.
 - **Keep Odysseus**: removes only the tray icon and widget.
+
+At the end, the uninstaller checks every item again and lists what it removed and what stayed. WSL 2 always stays.
 
 ## Run it with Docker
 
@@ -83,7 +91,7 @@ Right-click the tray icon, choose **Change settings...**, then press **Uninstall
 
 ## What has been tested
 
-This is an early version. We have run setup and uninstall on one Windows 11 PC. We have not yet confirmed model download or Docker control on Windows.
+This is an early version, tested on one Windows 11 PC with an RTX 4070. Both ways to install work there, and Ajax answers in the chat. We have not yet confirmed AMD or Intel cards, running Ajax on the processor, or installing WSL 2 on a PC that never had it.
 
 ## Donate
 
@@ -100,4 +108,4 @@ Optional. [Ko-fi](https://ko-fi.com/pellizzaro), or Bitcoin (BTC) only: `bc1q90z
 
 The app includes the [Outfit](https://github.com/Outfitio/Outfit-Fonts) font under the [SIL Open Font License](assets/fonts/OFL.txt).
 
-Free for noncommercial use under [PolyForm Noncommercial 1.0.0](LICENSE); copies must keep the credit line. Odysseus has its own license (AGPL-3.0-or-later) and is downloaded from its repository, not bundled here.
+Free to use for any purpose, paid work included, under the [Odysseus Quick Installer Free Redistribution License](LICENSE). You may change and share it, but only free of charge and with the license and credit to Luiz Pellizzaro included. Odysseus has its own license (AGPL-3.0-or-later) and is downloaded from its repository, not bundled here.

@@ -15,6 +15,13 @@ RequestExecutionLevel user
 ; Setup's own pages use Outfit; .onInit loads it from setup itself before they appear.
 SetFont "Outfit" 10
 !define VERSION "0.1.25"
+VIProductVersion "0.1.25.0"
+VIAddVersionKey "ProductName" "Odysseus Quick Installer"
+VIAddVersionKey "FileDescription" "Odysseus Quick Installer"
+VIAddVersionKey "CompanyName" "Luiz Pellizzaro"
+VIAddVersionKey "LegalCopyright" "Copyright 2027 Luiz Pellizzaro"
+VIAddVersionKey "FileVersion" "${VERSION}"
+VIAddVersionKey "ProductVersion" "${VERSION}"
 BrandingText "Odysseus Quick Installer ${VERSION}"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "..\assets\setup-side.bmp"
 ; Without this Windows enlarges the whole window as a picture on scaled screens.
@@ -31,11 +38,12 @@ ManifestDPIAware true
 !define MUI_COMPONENTSPAGE_TEXT_TOP "Tick what you want, then press Install."
 !define MUI_COMPONENTSPAGE_TEXT_COMPLIST "Add:"
 !insertmacro MUI_PAGE_COMPONENTS
-!define MUI_PAGE_HEADER_TEXT "Installing"
-!define MUI_PAGE_HEADER_SUBTEXT "Keep this window open."
+!define MUI_PAGE_HEADER_TEXT "Preparing"
+!define MUI_PAGE_HEADER_SUBTEXT "Keep this window open. A new window opens soon."
 !insertmacro MUI_PAGE_INSTFILES
 ; No finish page: the app's own window says what to do next, and setup then closes by itself.
 AutoCloseWindow true
+ShowInstDetails show
 !insertmacro MUI_LANGUAGE "English"
 
 ; The side picture is four times the size it shows at. NSIS would drop pixels to shrink it,
@@ -68,8 +76,33 @@ Function ShowWelcome
   !insertmacro SharpPicture $mui.WelcomePage.Image
 FunctionEnd
 
+; One plain line in the list; the commands themselves stay hidden.
+!macro Say TEXT
+  SetDetailsPrint both
+  DetailPrint "${TEXT}"
+  SetDetailsPrint none
+!macroend
+
+; A bar that keeps moving (1) while the time left is unknown, or the normal one (0).
+!macro Moving ON
+  FindWindow $R0 "#32770" "" $HWNDPARENT
+  GetDlgItem $R0 $R0 1004
+  System::Call 'user32::GetWindowLong(p R0, i -16) i.R1'
+  !if ${ON} = 1
+    IntOp $R1 $R1 | 8
+  !else
+    SendMessage $R0 0x40A 0 0
+    IntOp $R1 $R1 & 0xFFFFFFF7
+  !endif
+  System::Call 'user32::SetWindowLong(p R0, i -16, i R1)'
+  !if ${ON} = 1
+    SendMessage $R0 0x40A 1 30
+  !endif
+!macroend
+
 !macro BuildApp OUT
   InitPluginsDir
+  SetDetailsPrint none ; InitPluginsDir turns the printing back on
   ; A folder of its own: csc looks in the current folder first, and setup's
   ; System.dll plugin in $PLUGINSDIR is not a .NET library.
   SetOutPath "$PLUGINSDIR\src"
@@ -82,30 +115,42 @@ FunctionEnd
   IfFileExists "$1" +3
     MessageBox MB_ICONSTOP "Setup needs a part of Windows that it cannot find:$\r$\n$1" /SD IDOK
     Abort
+  SetDetailsPrint listonly ; shows compiler errors, if any
   nsExec::ExecToLog '"$1" /nologo /target:winexe /platform:x64 "/out:${OUT}" "/win32icon:$PLUGINSDIR\src\icon.ico" "/resource:$PLUGINSDIR\src\Outfit.ttf,Outfit.ttf" "/resource:$PLUGINSDIR\src\Outfit-SemiBold.ttf,Outfit-SemiBold.ttf" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll "$PLUGINSDIR\src\tray.cs" "$PLUGINSDIR\src\wizard.cs"'
   Pop $0
   StrCmp $0 "0" +4
     SetDetailsView show
-    MessageBox MB_ICONSTOP "Could not build Odysseus Quick Installer on this PC. Read the last line of the list to see why." /SD IDOK
+    MessageBox MB_ICONSTOP "Could not build Odysseus Companion on this PC. Read the last line of the list to see why." /SD IDOK
     Abort
 !macroend
 
-Section "Tray app (required)" SecApp
+Section "Odysseus Companion (required)" SecApp
   SectionIn RO
+  !insertmacro Moving 1
+  !insertmacro Say "Building the app on your PC. This takes a few seconds..."
   !insertmacro BuildApp "$PLUGINSDIR\src\OdysseusTray.exe"
   ; Odysseus first. Nothing is added to the PC until it is there.
   IfSilent 0 check
   StrCmp $Update "1" 0 ready
   check:
-  DetailPrint "Checking for Odysseus..."
+  !insertmacro MUI_HEADER_TEXT "Setting up Odysseus" "Follow the window that opens. Keep this one open; it waits for you."
+  !insertmacro Say "Built the app."
+  !insertmacro Say "Checking what your PC already has..."
+  !insertmacro Say "If Odysseus is missing, a new window asks how to install it."
+  !insertmacro Say "This window continues by itself when that one is done."
   ExecWait '"$PLUGINSDIR\src\OdysseusTray.exe" --prepare' $0
   StrCpy $Open "1"
   StrCmp $0 "0" ready
   StrCpy $Open "0"
   StrCmp $0 "2" ready
-    MessageBox MB_ICONINFORMATION "Odysseus is not set up yet, so Odysseus Quick Installer was not installed. Run setup again when you are ready."
+  StrCmp $0 "3" 0 +2
+    Quit
+    MessageBox MB_ICONINFORMATION "Odysseus is not set up yet, so Odysseus Companion was not installed. Run setup again when you are ready."
     Abort
   ready:
+  !insertmacro MUI_HEADER_TEXT "Finishing" "Keep this window open. It closes by itself."
+  !insertmacro Say "Odysseus is ready."
+  !insertmacro Say "Adding Odysseus Companion..."
 
   ; Close earlier versions, not the official Odysseus desktop app.
   nsExec::Exec 'taskkill /F /IM OdysseusTray.exe'
@@ -118,7 +163,7 @@ Section "Tray app (required)" SecApp
   ClearErrors
   CopyFiles /SILENT "$PLUGINSDIR\src\OdysseusTray.exe" "$INSTDIR\OdysseusTray.exe"
   IfErrors 0 +3
-    MessageBox MB_ICONSTOP "The app could not be copied. Close Odysseus Quick Installer and run setup again." /SD IDOK
+    MessageBox MB_ICONSTOP "The app could not be copied. Close Odysseus Companion and run setup again." /SD IDOK
     Abort
   SetOutPath "$INSTDIR"
 
@@ -129,9 +174,9 @@ Section "Tray app (required)" SecApp
     WriteRegStr HKCU "${RUNKEY}" "OdysseusTray" '"$INSTDIR\OdysseusTray.exe" --startup'
   Delete "$PROFILE\odysseus\Odysseus.exe"
 
-  WriteRegStr HKCU "${UNKEY}" "DisplayName" "Odysseus Quick Installer"
+  WriteRegStr HKCU "${UNKEY}" "DisplayName" "Odysseus Companion"
   WriteRegStr HKCU "${UNKEY}" "DisplayVersion" "${VERSION}"
-  WriteRegStr HKCU "${UNKEY}" "Publisher" "Odysseus Quick Installer contributors"
+  WriteRegStr HKCU "${UNKEY}" "Publisher" "Luiz Pellizzaro"
   WriteRegStr HKCU "${UNKEY}" "DisplayIcon" "$INSTDIR\OdysseusTray.exe"
   WriteRegStr HKCU "${UNKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNKEY}" "UninstallString" '"$INSTDIR\OdysseusTray.exe" --uninstall'
@@ -140,13 +185,17 @@ Section "Tray app (required)" SecApp
 SectionEnd
 
 Section "Desktop shortcut" SecDesktop
+  !insertmacro Say "Adding the desktop shortcut..."
   Delete "$DESKTOP\Odysseus Tray.lnk"
-  CreateShortcut "$DESKTOP\Odysseus Quick Installer.lnk" "$INSTDIR\OdysseusTray.exe"
+  Delete "$DESKTOP\Odysseus Quick Installer.lnk"
+  CreateShortcut "$DESKTOP\Odysseus Companion.lnk" "$INSTDIR\OdysseusTray.exe"
 SectionEnd
 
 Section "Start menu entry" SecMenu
+  !insertmacro Say "Adding the Start menu entry..."
   Delete "$SMPROGRAMS\Odysseus Tray.lnk"
-  CreateShortcut "$SMPROGRAMS\Odysseus Quick Installer.lnk" "$INSTDIR\OdysseusTray.exe"
+  Delete "$SMPROGRAMS\Odysseus Quick Installer.lnk"
+  CreateShortcut "$SMPROGRAMS\Odysseus Companion.lnk" "$INSTDIR\OdysseusTray.exe"
 SectionEnd
 
 Section /o "Open when Windows starts" SecStartup
@@ -158,6 +207,8 @@ SectionEnd
 
 ; The app reads the last "widget=" line.
 Section "-settings"
+  !insertmacro Moving 0
+  !insertmacro Say "Saving your choices..."
   StrCmp $Update "1" skip
   StrCpy $1 "0"
   SectionGetFlags ${SecWidget} $0

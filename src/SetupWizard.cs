@@ -6,6 +6,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
+using System.Management;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -116,15 +117,19 @@ public static partial class Tray
     public class SetupWizard : Form
     {
         // Tests point these at stand-in programs.
-        public static string GitProgram, PythonProgram, WingetProgram, PowerShellProgram;
+        public static string GitProgram, PythonProgram, WingetProgram, PowerShellProgram, WslProgram, DockerProgram;
         public static string Source = "https://github.com/odysseus-dev/odysseus.git";
 
-        static readonly string[] StepNames = { "winget", "Git", "Python 3.12", "Odysseus", "Python packages", "Finishing" };
-        static readonly string[] StepText = { "Installing winget", "Installing Git", "Installing Python 3.12", "Downloading Odysseus", "Installing Python packages", "Saving your choices" };
+        // The two ways to install have the same number of steps.
+        static readonly string[] NativeNames = { "winget", "Git", "Python 3.12", "Odysseus", "Python packages", "Finishing" };
+        static readonly string[] DockerNames = { "winget", "Git", "WSL 2", "Docker Desktop", "Odysseus", "Containers" };
+        static readonly string[] DockerText = { "Installing winget", "Installing Git", "Installing WSL 2", "Setting up Docker Desktop", "Downloading Odysseus", "Starting the containers" };
+        string[] StepNames = NativeNames, StepText = NativeText;
+        static readonly string[] NativeText = { "Installing winget", "Installing Git", "Installing Python 3.12", "Downloading Odysseus", "Installing Python packages", "Saving your choices" };
 
         readonly string home;
         readonly float k;
-        readonly int[] state = new int[StepNames.Length]; // 0 waiting, 1 running, 2 done, 3 failed
+        readonly int[] state = new int[NativeNames.Length]; // 0 waiting, 1 running, 2 done, 3 failed
         readonly Panel rail, review, progress, finished, donate;
         readonly TextBox details;
         readonly CheckBox browser;
@@ -139,12 +144,25 @@ public static partial class Tray
         volatile string latest; // newest output line not yet shown
         int tick;
         public bool Succeeded { get; private set; }
+        public bool UsesDocker { get { return inDocker != null && inDocker.Checked; } }
+        public bool NeedsRestart { get; private set; }
+        readonly RadioButton inDocker;
+        readonly TextBox link;
+        readonly Label steps, wait;
+        int step;
         public bool OpenNow { get { return openNow.Checked; } }
         Switch openNow;
 
         // Shows only the last page, for a PC that already had Odysseus.
         public SetupWizard(string home, string url) : this(home, url, true) { }
         public SetupWizard(string home) : this(home, "http://127.0.0.1:7000", false) { }
+
+        // Slow on some PCs, so RunSetup does it behind a window that says so.
+        public static bool[] found;
+        public static bool[] Look()
+        {
+            return new bool[] { HaveWinget(), FindGit() != null, FindPython() != null, HaveWsl(), FindDockerDesktop() != null };
+        }
 
         SetupWizard(string home, string url, bool alreadyThere)
         {
@@ -167,13 +185,21 @@ public static partial class Tray
             foreach (var page in new Panel[] { review, progress, finished }) Place(this, page, 220, 0, 560, 540);
 
             // Review page
-            Title(review, "Review and install", 28);
-            Note(review, "Setup adds what is missing and keeps what you have.", 32, 72, 500, 24);
+            Title(review, "Choose how to install", 28);
+            var onWindows = new DarkRadio { Text = "Directly on Windows", Checked = true };
+            inDocker = new DarkRadio { Text = "In Docker, using WSL 2" };
+            Place(review, onWindows, 32, 74, 200, 26);
+            Place(review, inDocker, 244, 74, 284, 26);
+            var about = Note(review, "", 32, 102, 500, 40);
+            about.Font = UiFont(9.5f);
             var list = new SmoothPanel();
-            Place(review, list, 32, 102, 496, 212);
-            bool[] have = { HaveWinget(), FindGit() != null, FindPython() != null, File.Exists(Path.Combine(home, "launch-windows.ps1")), false };
+            Place(review, list, 32, 148, 496, 212);
+            bool[] looked = alreadyThere ? new bool[5] : found ?? Look();
+            bool[] haveNative = { looked[0], looked[1], looked[2], File.Exists(Path.Combine(home, "launch-windows.ps1")), false };
             bool packages = File.Exists(VenvPython());
-            string[] what = { "Windows' package installer, from Microsoft", "Downloads the Odysseus code", "Runs Odysseus", "The app, saved in " + home, "What the app needs; takes a few minutes" };
+            bool[] haveDocker = { haveNative[0], haveNative[1], looked[3], looked[4], File.Exists(Path.Combine(home, "docker-compose.yml")) };
+            string[] whatDocker = { "Windows' package installer, from Microsoft", "Downloads the Odysseus code", "Runs Linux inside Windows; needs a restart", "Runs Odysseus apart from your files", "The app, saved in " + home };
+            string[] whatNative = { "Windows' package installer, from Microsoft", "Downloads the Odysseus code", "Runs Odysseus", "The app, saved in " + home, "What the app needs; takes a few minutes" };
             list.Paint += delegate(object o, PaintEventArgs e)
             {
                 var g = e.Graphics;
@@ -185,18 +211,36 @@ public static partial class Tray
                     for (int i = 0; i < 5; i++)
                     {
                         int y = Px(8 + i * 40);
+                        bool[] have = UsesDocker ? haveDocker : haveNative;
+                        string[] what = UsesDocker ? whatDocker : whatNative;
+                        bool check = !UsesDocker && i == 4 && packages;
                         DrawText(g, StepNames[i], name, Fore, new Rectangle(Px(13), y, Px(350), Px(20)), ContentAlignment.TopLeft);
                         TextRenderer.DrawText(g, what[i], small, new Rectangle(Px(16), y + Px(18), Px(380), Px(18)), Dim,
                             TextFormatFlags.NoPrefix | TextFormatFlags.PathEllipsis);
-                        TextRenderer.DrawText(g, have[i] ? "You have it" : i == 4 && packages ? "Will check" : "Will install", small, new Rectangle(Px(370), y + Px(8), Px(110), Px(20)),
-                            have[i] || (i == 4 && packages) ? Dim : Accent, TextFormatFlags.Right);
+                        TextRenderer.DrawText(g, have[i] ? "You have it" : check ? "Will check" : "Will install", small, new Rectangle(Px(370), y + Px(8), Px(110), Px(20)),
+                            have[i] || check ? Dim : Accent, TextFormatFlags.Right);
                     }
             };
 
             browser = new Switch { Text = "Let the agent open web pages (adds about 200 MB)", Checked = true };
-            Place(review, browser, 32, 326, 496, 28);
+            Place(review, browser, 32, 372, 496, 28);
 
-            Note(review, "Pressing Install accepts the licence terms of the programs listed.", 32, 444, 496, 22);
+            var terms = Note(review, "", 32, 426, 496, 42);
+            terms.Font = UiFont(9.5f);
+            EventHandler choose = delegate
+            {
+                StepNames = UsesDocker ? DockerNames : NativeNames;
+                StepText = UsesDocker ? DockerText : NativeText;
+                about.Text = UsesDocker ? "Keeps the agent's commands in a sandbox, away from your files. Takes more disk space and a longer download."
+                    : "Takes less disk space. The agent's commands can reach all your files unless you turn them off in Odysseus.";
+                terms.Text = "Pressing Install accepts the licence terms of the programs listed." +
+                    (UsesDocker ? "\nDocker Desktop is free for personal use. Larger companies must pay." : "");
+                browser.Visible = !UsesDocker; // the Docker image already has it
+                list.Invalidate(); rail.Invalidate();
+            };
+            inDocker.CheckedChanged += choose;
+            inDocker.Checked = !alreadyThere && File.Exists(DockerMark()); // setup stopped for a restart
+            if (!inDocker.Checked) choose(null, null);
             install = Button(review, "Install", true, 408, 478, 120);
             var later = Button(review, "Cancel", false, 292, 478, 104);
             later.Click += delegate { Close(); };
@@ -266,22 +310,22 @@ public static partial class Tray
                 using (var path = Round(new RectangleF(0, 0, box.Width - 1, box.Height - 1), 8 * k))
                 using (var brush = new SolidBrush(Hover)) e.Graphics.FillPath(brush, path);
             };
-            var link = new TextBox { Text = url, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Hover, ForeColor = Fore,
+            link = new TextBox { Text = url, ReadOnly = true, BorderStyle = BorderStyle.None, BackColor = Hover, ForeColor = Fore,
                 Font = new Font("Consolas", 11f), TabStop = false };
             Place(box, link, 14, 11, 350, 22);
             var copyAddress = Button(finished, "Copy", false, 416, 130, 112);
             copyAddress.Click += delegate
             {
-                try { Clipboard.SetText(url); copyAddress.Text = "Copied"; }
+                try { Clipboard.SetText(link.Text); copyAddress.Text = "Copied"; }
                 catch (ExternalException) { copyAddress.Text = "Try again"; }
             };
-            var wait = Note(finished, "Odysseus takes a few moments to start. If the page does not load, wait and reload it.", 32, 380, 496, 40);
+            wait = Note(finished, "Press Finish, then wait a few moments for Odysseus to start." +
+                (alreadyThere ? "" : " The first start downloads more parts and can take several minutes."), 32, 178, 496, 40);
             wait.Font = UiFont(9.5f);
             wait.ForeColor = Accent;
             Heading(finished, "Next", 226);
-            var steps = Note(finished, "1.  Create your account, or sign in.\n2.  Under Settings, Agent Tools, Agent, turn off\n     \"Run commands without a sandbox\".\n3.  Right-click the tray icon to download the Ajax model.", 32, 258, 496, 96);
+            steps = Note(finished, "1.  Create your account, or sign in.\n2.  Under Settings, Agent Tools, Agent, turn off\n     \"Run commands without a sandbox\".\n3.  Right-click the tray icon to download the Ajax model.", 32, 258, 496, 96);
             steps.ForeColor = Fore;
-            Note(finished, "Look for the gauge icon next to the clock. If you do not see it, click the small ^ arrow there.", 32, 178, 496, 40).Font = UiFont(9.5f);
             openNow = new Switch { Text = "Open it now", Checked = true };
             Place(finished, openNow, 32, 424, 300, 28);
             close = Button(finished, "Finish", true, 408, 478, 120);
@@ -307,7 +351,7 @@ public static partial class Tray
             {
                 if (running && e.CloseReason == CloseReason.UserClosing)
                 {
-                    if (Box.Show("Stop installing? You can run setup again later.", "Odysseus Quick Installer",
+                    if (Box.Show("Stop installing? You can run setup again later.", SetupName,
                             MessageBoxButtons.YesNo, "Stop", "Keep installing") != DialogResult.Yes) { e.Cancel = true; return; }
                     Abort();
                 }
@@ -416,9 +460,16 @@ public static partial class Tray
         {
             bool rebuild = false;
             string venv = VenvPython();
-            if (File.Exists(venv) && Ask(venv, "-c \"import sys; print('%d.%d' % sys.version_info[:2])\"") != "3.12")
+            if (UsesDocker && FindDockerDesktop() == null)
             {
-                if (Box.Show("Your old setup does not use Python 3.12. Delete its Python folder and build a new one?", "Odysseus Quick Installer",
+                long free = 0;
+                try { free = new DriveInfo(Path.GetPathRoot(home)).AvailableFreeSpace >> 30; } catch (Exception) { }
+                if (free > 0 && free < 40 && Box.Show("You have " + free + " GB free. Docker and Odysseus took about 31 GB on our test PC.", SetupName,
+                        MessageBoxButtons.YesNo, "Continue", "Cancel") != DialogResult.Yes) return;
+            }
+            if (!UsesDocker && File.Exists(venv) && Ask(venv, "-c \"import sys; print('%d.%d' % sys.version_info[:2])\"") != "3.12")
+            {
+                if (Box.Show("Your old setup does not use Python 3.12. Delete its Python folder and build a new one?", SetupName,
                         MessageBoxButtons.YesNo, "Rebuild", "Cancel") != DialogResult.Yes) return;
                 rebuild = true;
             }
@@ -429,14 +480,14 @@ public static partial class Tray
             for (int i = 0; i < state.Length; i++) state[i] = 0;
             cancelled = false; running = true;
             pulse.Start(); clock.Restart(); elapsed.Visible = true;
-            bool web = browser.Checked;
-            var worker = new Thread(delegate() { Work(web, rebuild); }) { IsBackground = true };
+            bool web = browser.Checked, useDocker = UsesDocker;
+            var worker = new Thread(delegate() { Work(web, rebuild, useDocker); }) { IsBackground = true };
             worker.Start();
         }
 
-        void Work(bool web, bool rebuild)
+        void Work(bool web, bool rebuild, bool useDocker)
         {
-            int step = 0;
+            step = 0;
             try
             {
                 if (IsAdmin()) throw new SetupProblem("Close this and open setup normally, not as administrator. Otherwise the agent gets administrator rights.");
@@ -448,9 +499,9 @@ public static partial class Tray
                     try { InstallWinget(); }
                     catch (SetupProblem)
                     {
-                        if (FindGit() == null || FindPython() == null) throw;
+                        if (FindGit() == null || (useDocker ? FindDockerDesktop() == null : FindPython() == null)) throw;
                         gotWinget = false;
-                        Add("winget did not install. Continuing, because Git and Python are here.");
+                        Add("winget did not install. Continuing, because you have the programs it would add.");
                     }
                 }
                 Done(step);
@@ -458,45 +509,12 @@ public static partial class Tray
 
                 Start(step = 1);
                 string git = FindGit();
-                if (git == null) { Winget("Git.Git"); git = FindGit(); }
+                if (git == null) { Hint("Accept the Windows prompt if one appears."); Winget("Git.Git"); git = FindGit(); }
                 if (git == null) throw new SetupProblem("Git did not install. Press Try again, and accept the Windows prompt if one appears.");
                 Done(step);
 
-                Start(step = 2);
-                string python = FindPython();
-                if (python == null) { Winget("Python.Python.3.12"); python = FindPython(); }
-                if (python == null) throw new SetupProblem("Python 3.12 did not install. Press Try again.");
-                Done(step);
-
-                Start(step = 3);
-                if (!File.Exists(Path.Combine(home, "launch-windows.ps1")))
-                {
-                    if (Directory.Exists(home) && Directory.GetFileSystemEntries(home).Length > 0)
-                        throw new SetupProblem(home + " holds other files, perhaps from a download that stopped halfway. Rename or delete that folder, then try again.");
-                    string part = home + "-unfinished-download";
-                    Remove(part);
-                    Must(git, "clone --progress -b main " + Source + " \"" + part + "\"", null, "Could not download Odysseus. Check your internet.");
-                    if (Directory.Exists(home)) Directory.Delete(home); // empty, checked above
-                    Directory.Move(part, home);
-                }
-                Done(step);
-
-                Start(step = 4);
-                string venv = VenvPython();
-                if (rebuild && Directory.Exists(Path.Combine(home, "venv"))) Directory.Delete(Path.Combine(home, "venv"), true);
-                if (!File.Exists(venv)) Must(python, "-m venv \"" + Path.Combine(home, "venv") + "\"", home, "Could not prepare Python.");
-                const string failed = "Could not install the Python packages. Show details to read why.";
-                Must(venv, "-m pip install --progress-bar off --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt", home, failed);
-                Must(venv, "-m pip install --progress-bar off -r requirements.txt", home, failed);
-                Done(step);
-
-                Start(step = 5);
-                string env = Path.Combine(home, ".env"), example = Path.Combine(home, ".env.example");
-                if (!File.Exists(env) && File.Exists(example)) File.Copy(example, env);
-                string marker = Path.Combine(home, "tray-nobrowser");
-                if (web) File.Delete(marker); else File.WriteAllText(marker, "");
-                File.WriteAllText(Path.Combine(home, "tray-installed"), "ok");
-                Done(step);
+                if (useDocker) DockerSteps(git);
+                else NativeSteps(git, web, rebuild);
 
                 Ui(delegate
                 {
@@ -507,6 +525,20 @@ public static partial class Tray
                     activity.Text = "Press Continue when you are ready.";
                     elapsed.Visible = false;
                     stop.Visible = false; next.Visible = true;
+                });
+            }
+            catch (RestartNeeded ex)
+            {
+                if (cancelled) return;
+                Add(ex.Message);
+                Ui(delegate
+                {
+                    latest = null;
+                    running = false; pulse.Stop(); state[step] = 2; rail.Invalidate();
+                    NeedsRestart = true;
+                    heading.Text = "Restart Windows";
+                    activity.Text = ex.Message;
+                    bar.Visible = false; elapsed.Visible = false; stop.Text = "Close";
                 });
             }
             catch (Exception ex)
@@ -529,6 +561,234 @@ public static partial class Tray
             }
         }
 
+        void NativeSteps(string git, bool web, bool rebuild)
+        {
+            Start(step = 2);
+            string python = FindPython();
+            if (python == null) { Winget("Python.Python.3.12"); python = FindPython(); }
+            if (python == null) throw new SetupProblem("Python 3.12 did not install. Press Try again.");
+            Done(step);
+
+            Start(step = 3);
+            GetCode(git, "launch-windows.ps1");
+            Done(step);
+
+            Start(step = 4);
+            string venv = VenvPython();
+            if (rebuild && Directory.Exists(Path.Combine(home, "venv"))) Directory.Delete(Path.Combine(home, "venv"), true);
+            if (!File.Exists(venv)) Must(python, "-m venv \"" + Path.Combine(home, "venv") + "\"", home, "Could not prepare Python.");
+            const string failed = "Could not install the Python packages. Show details to read why.";
+            Must(venv, "-m pip install --progress-bar off --require-hashes --only-binary=:all: --no-deps -r requirements-bootstrap.txt", home, failed);
+            Must(venv, "-m pip install --progress-bar off -r requirements.txt", home, failed);
+            Done(step);
+
+            Start(step = 5);
+            string env = Path.Combine(home, ".env"), example = Path.Combine(home, ".env.example");
+            if (!File.Exists(env) && File.Exists(example)) File.Copy(example, env);
+            string marker = Path.Combine(home, "tray-nobrowser");
+            if (web) File.Delete(marker); else File.WriteAllText(marker, "");
+            File.WriteAllText(Path.Combine(home, "tray-installed"), "ok");
+            Done(step);
+        }
+
+        void GetCode(string git, string needed)
+        {
+            if (File.Exists(Path.Combine(home, needed))) return;
+            if (Directory.Exists(home) && Directory.GetFileSystemEntries(home).Length > 0)
+                throw new SetupProblem(home + " holds other files, perhaps from a download that stopped halfway. Rename or delete that folder, then try again.");
+            string part = home + "-unfinished-download";
+            Remove(part);
+            Must(git, "clone --progress -b main " + Source + " \"" + part + "\"", null, "Could not download Odysseus. Check your internet.");
+            if (Directory.Exists(home)) Directory.Delete(home); // empty, checked above
+            Directory.Move(part, home);
+        }
+
+        // Docker Desktop on the WSL 2 engine; its other engines broke the Odysseus database in our tests.
+        void DockerSteps(string git)
+        {
+            Start(step = 2);
+            if (!CanVirtualize())
+                throw new SetupProblem("Your PC has virtualization turned off, and Docker needs it. Turn it on in the BIOS (Intel VT-x or AMD SVM), or close this and install directly on Windows.");
+            const string restart = "WSL 2 is installed and needs a restart. Restart Windows, then open this setup again. It continues from here.";
+            string boot = BootTime(), marked = "";
+            try { if (File.Exists(DockerMark())) marked = File.ReadAllText(DockerMark()); } catch (Exception) { }
+            if (boot != "" && marked == boot) throw new RestartNeeded(restart);
+            if (!HaveWsl())
+            {
+                Hint("Accept the Windows prompt. This takes a while.");
+                int done = AsAdmin(WslProgram ?? "wsl.exe", "--install --no-distribution");
+                // The WSL that older Windows versions carry may only know how to update itself.
+                if (done != 0 && done != 3010) AsAdmin(WslProgram ?? "wsl.exe", "--update");
+                if (done != 0 && done != 3010 && !HaveWsl()) throw new SetupProblem("WSL 2 did not install. Run Windows Update, then press Try again.");
+                try { File.WriteAllText(DockerMark(), boot == "" ? "docker" : boot); } catch (Exception) { }
+                throw new RestartNeeded(restart);
+            }
+            if (WslTooOld())
+            {
+                Hint("Updating WSL 2. Accept the Windows prompt.");
+                AsAdmin(WslProgram ?? "wsl.exe", "--update");
+                if (WslTooOld()) throw new SetupProblem("Docker needs a newer WSL. Run Windows Update, then press Try again.");
+            }
+            Done(step);
+
+            Start(step = 3);
+            if (FindDockerDesktop() == null) Hint("Downloading Docker Desktop. This takes a while.");
+            if (FindDockerDesktop() == null)
+                Winget("Docker.DockerDesktop", " --override \"install --quiet --accept-license --user --backend=wsl-2\"");
+            if (FindDockerDesktop() == null) throw new SetupProblem("Docker Desktop did not install. Press Try again, or show details to read why.");
+            AddDockerPath();
+            string kernel = Ask(DockerExe(), "info --format {{.KernelVersion}}");
+            if (kernel == "")
+            {
+                Hint("Starting Docker Desktop. If its window asks you to sign in, skip it.");
+                if (DockerProgram == null) Process.Start(FindDockerDesktop());
+                for (int i = 0; i < 80 && kernel == ""; i++)
+                {
+                    if (cancelled) throw new OperationCanceledException();
+                    Thread.Sleep(Pause);
+                    kernel = Ask(DockerExe(), "info --format {{.KernelVersion}}");
+                }
+            }
+            if (kernel == "") throw new SetupProblem("Docker did not start. Restart Windows and try again. If it still fails, turn on virtualization in your PC's BIOS.");
+            Add("Docker engine: " + kernel);
+            if (kernel.IndexOf("microsoft", StringComparison.OrdinalIgnoreCase) < 0)
+                throw new SetupProblem("Docker does not use WSL 2. In Docker Desktop, open Settings, General, choose the WSL 2 engine and apply. Then press Try again.");
+            Done(step);
+
+            Start(step = 4);
+            GetCode(git, "docker-compose.yml");
+            string env = Path.Combine(home, ".env"), example = Path.Combine(home, ".env.example");
+            if (!File.Exists(env) && File.Exists(example)) File.Copy(example, env);
+            Done(step);
+
+            Start(step = 5);
+            Hint("Downloading the containers. This takes a while.");
+            Must(DockerExe(), "compose up -d", home, "Could not start the containers. Show details to read why.");
+            int code;
+            var published = Regex.Match(Run(DockerExe(), "compose port odysseus 7000", home, null, 20000, out code), @":(\d+)\s*$");
+            string url = "http://127.0.0.1:" + (published.Success ? published.Groups[1].Value : "7011");
+            latest = "Waiting for Odysseus to answer.";
+            bool up = false;
+            for (int i = 0; i < 100 && !up; i++)
+            {
+                if (cancelled) throw new OperationCanceledException();
+                up = Answers(url);
+                if (!up) Thread.Sleep(Pause);
+            }
+            if (!up)
+            {
+                Add(Run(DockerExe(), "compose logs --no-color --tail 60 odysseus", home, null, 30000, out code));
+                throw new SetupProblem("The containers run, but Odysseus does not answer. Show details to read its log.");
+            }
+            try { File.Delete(DockerMark()); } catch (Exception) { }
+            Ui(delegate
+            {
+                link.Text = url;
+                wait.Visible = false; // it already answers
+                steps.Text = "1.  Create your account, or sign in.\n2.  Right-click the tray icon to download the Ajax model.";
+            });
+            Done(step);
+        }
+
+        public static int Pause = 3000; // tests shorten it
+
+        static bool Answers(string url)
+        {
+            try
+            {
+                var ask = (System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
+                ask.Timeout = 5000; ask.AllowAutoRedirect = false; ask.Proxy = null;
+                using (ask.GetResponse()) return true;
+            }
+            catch (System.Net.WebException e) { return e.Response != null && (int)((System.Net.HttpWebResponse)e.Response).StatusCode < 500; }
+        }
+
+        // Runs one command with administrator rights; Windows asks first.
+        static int AsAdmin(string program, string args)
+        {
+            try
+            {
+                using (var p = Process.Start(new ProcessStartInfo(program, args) { UseShellExecute = WslProgram == null, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden }))
+                {
+                    p.WaitForExit();
+                    return p.ExitCode;
+                }
+            }
+            catch (System.ComponentModel.Win32Exception e)
+            {
+                throw new SetupProblem(e.NativeErrorCode == 1223 ? "Windows did not get permission. Press Try again and accept the prompt."
+                    : "This Windows has no WSL. Run Windows Update, then press Try again.");
+            }
+        }
+
+        void Hint(string text) { Ui(delegate { activity.Text = text; }); }
+
+        public static string TestBoot; // tests set it
+
+        static string BootTime()
+        {
+            if (TestBoot != null) return TestBoot;
+            return Wmi("SELECT LastBootUpTime FROM Win32_OperatingSystem", "LastBootUpTime");
+        }
+
+        // Only a clear "off" counts; when Windows does not say, setup goes on.
+        static bool CanVirtualize()
+        {
+            if (Wmi("SELECT HypervisorPresent FROM Win32_ComputerSystem", "HypervisorPresent") == "True") return true;
+            return Wmi("SELECT VirtualizationFirmwareEnabled FROM Win32_Processor", "VirtualizationFirmwareEnabled") != "False";
+        }
+
+        static string Wmi(string query, string field)
+        {
+            try
+            {
+                using (var search = new ManagementObjectSearcher(query))
+                    foreach (ManagementObject o in search.Get()) return Convert.ToString(o[field]);
+            }
+            catch (Exception) { }
+            return "";
+        }
+
+        static string DockerMark() { return Path.Combine(appDir == "" ? Path.GetTempPath() : appDir, "setup-docker.txt"); }
+        static string DockerExe() { return DockerProgram ?? "docker"; }
+
+        static string WslVersion()
+        {
+            Environment.SetEnvironmentVariable("WSL_UTF8", "1"); // plain text instead of UTF-16
+            return Ask(WslProgram ?? "wsl.exe", "--version");
+        }
+        public static bool HaveWsl() { return WslVersion() != ""; }
+        static bool WslTooOld()
+        {
+            var m = Regex.Match(WslVersion(), @"\d+\.\d+\.\d+");
+            return !m.Success || new System.Version(m.Value) < new System.Version(2, 1, 5); // Docker's minimum
+        }
+
+        public static string FindDockerDesktop()
+        {
+            if (DockerProgram != null) return File.Exists(DockerProgram) ? DockerProgram : null;
+            foreach (string folder in DockerFolders())
+                if (File.Exists(Path.Combine(folder, "Docker Desktop.exe"))) return Path.Combine(folder, "Docker Desktop.exe");
+            return null;
+        }
+        static string[] DockerFolders()
+        {
+            return new string[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs\\DockerDesktop"),
+                                  Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Docker\\Docker") };
+        }
+        // Programs started before Docker was installed do not have it on their PATH.
+        public static void AddDockerPath()
+        {
+            string path = Environment.GetEnvironmentVariable("Path") ?? "";
+            foreach (string folder in DockerFolders())
+            {
+                string bin = Path.Combine(folder, "resources\\bin");
+                if (Directory.Exists(bin) && path.IndexOf(bin, StringComparison.OrdinalIgnoreCase) < 0) path += ";" + bin;
+            }
+            Environment.SetEnvironmentVariable("Path", path);
+        }
+
+        class RestartNeeded : Exception { public RestartNeeded(string message) : base(message) { } }
         class SetupProblem : Exception { public SetupProblem(string message) : base(message) { } }
 
         void Ui(Action action) { try { BeginInvoke(action); } catch (InvalidOperationException) { } }
@@ -609,7 +869,8 @@ public static partial class Tray
                         Ui(delegate { bar.Value = value; });
                         if (part.Groups[1].Value != "100") return; // one line in the log, not hundreds
                     }
-                    Add(text);
+                    // Docker prints each layer again and again.
+                    if (!Regex.IsMatch(text, @"(Downloading|Extracting|Waiting|Pulling fs layer|Verifying Checksum|Download complete)\b")) Add(text);
                     latest = text.Length > 130 ? text.Substring(0, 127) + "..." : text;
                 };
                 p.OutputDataReceived += line;
@@ -644,9 +905,9 @@ public static partial class Tray
             if (!HaveWinget()) throw new SetupProblem(NoWinget);
         }
 
-        void Winget(string id)
+        void Winget(string id, string more = "")
         {
-            try { Must(WingetPath(), "install --id " + id + " -e --source winget --accept-source-agreements --accept-package-agreements", null, ""); }
+            try { Must(WingetPath(), "install --id " + id + " -e --source winget --accept-source-agreements --accept-package-agreements" + more, null, ""); }
             catch (SetupProblem) { } // the check that follows decides
             catch (System.ComponentModel.Win32Exception) { throw new SetupProblem(NoWinget); }
             // Pick up the folders the installer added to PATH.
@@ -670,7 +931,7 @@ public static partial class Tray
             return code == 0 ? text.Trim() : "";
         }
 
-        static string FindGit()
+        public static string FindGit()
         {
             if (GitProgram != null) return File.Exists(GitProgram) ? GitProgram : null;
             var folders = new List<string>((Environment.GetEnvironmentVariable("Path") ?? "").Split(';'));
@@ -683,7 +944,7 @@ public static partial class Tray
         }
 
         // Python 3.12 only: the newest Python can lack builds of some packages.
-        static string FindPython()
+        public static string FindPython()
         {
             if (PythonProgram != null) return File.Exists(PythonProgram) ? PythonProgram : null;
             string exe = Ask("py", "-3.12 -c \"import sys; print(sys.executable)\"");
