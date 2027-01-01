@@ -116,11 +116,11 @@ public static partial class Tray
     public class SetupWizard : Form
     {
         // Tests point these at stand-in programs.
-        public static string GitProgram, PythonProgram, WingetProgram;
+        public static string GitProgram, PythonProgram, WingetProgram, PowerShellProgram;
         public static string Source = "https://github.com/odysseus-dev/odysseus.git";
 
-        static readonly string[] StepNames = { "Git", "Python 3.12", "Odysseus", "Python packages", "Finishing" };
-        static readonly string[] StepText = { "Installing Git", "Installing Python 3.12", "Downloading Odysseus", "Installing Python packages", "Saving your choices" };
+        static readonly string[] StepNames = { "winget", "Git", "Python 3.12", "Odysseus", "Python packages", "Finishing" };
+        static readonly string[] StepText = { "Installing winget", "Installing Git", "Installing Python 3.12", "Downloading Odysseus", "Installing Python packages", "Saving your choices" };
 
         readonly string home;
         readonly float k;
@@ -170,10 +170,10 @@ public static partial class Tray
             Title(review, "Review and install", 28);
             Note(review, "Setup adds what is missing and keeps what you have.", 32, 72, 500, 24);
             var list = new SmoothPanel();
-            Place(review, list, 32, 102, 496, 172);
-            bool[] have = { FindGit() != null, FindPython() != null, File.Exists(Path.Combine(home, "launch-windows.ps1")), false };
+            Place(review, list, 32, 102, 496, 212);
+            bool[] have = { HaveWinget(), FindGit() != null, FindPython() != null, File.Exists(Path.Combine(home, "launch-windows.ps1")), false };
             bool packages = File.Exists(VenvPython());
-            string[] what = { "Downloads the Odysseus code", "Runs Odysseus", "The app, saved in " + home, "What the app needs; takes a few minutes" };
+            string[] what = { "Windows' package installer, from Microsoft", "Downloads the Odysseus code", "Runs Odysseus", "The app, saved in " + home, "What the app needs; takes a few minutes" };
             list.Paint += delegate(object o, PaintEventArgs e)
             {
                 var g = e.Graphics;
@@ -182,19 +182,19 @@ public static partial class Tray
                 using (var brush = new SolidBrush(Hover)) g.FillPath(brush, path);
                 using (var name = UiFont(10.5f, FontStyle.Bold))
                 using (var small = UiFont(9f))
-                    for (int i = 0; i < 4; i++)
+                    for (int i = 0; i < 5; i++)
                     {
                         int y = Px(8 + i * 40);
                         DrawText(g, StepNames[i], name, Fore, new Rectangle(Px(13), y, Px(350), Px(20)), ContentAlignment.TopLeft);
                         TextRenderer.DrawText(g, what[i], small, new Rectangle(Px(16), y + Px(18), Px(380), Px(18)), Dim,
                             TextFormatFlags.NoPrefix | TextFormatFlags.PathEllipsis);
-                        TextRenderer.DrawText(g, have[i] ? "You have it" : i == 3 && packages ? "Will check" : "Will install", small, new Rectangle(Px(370), y + Px(8), Px(110), Px(20)),
-                            have[i] || (i == 3 && packages) ? Dim : Accent, TextFormatFlags.Right);
+                        TextRenderer.DrawText(g, have[i] ? "You have it" : i == 4 && packages ? "Will check" : "Will install", small, new Rectangle(Px(370), y + Px(8), Px(110), Px(20)),
+                            have[i] || (i == 4 && packages) ? Dim : Accent, TextFormatFlags.Right);
                     }
             };
 
             browser = new Switch { Text = "Let the agent open web pages (adds about 200 MB)", Checked = true };
-            Place(review, browser, 32, 288, 496, 28);
+            Place(review, browser, 32, 326, 496, 28);
 
             Note(review, "Pressing Install accepts the licence terms of the programs listed.", 32, 444, 496, 22);
             install = Button(review, "Install", true, 408, 478, 120);
@@ -442,18 +442,26 @@ public static partial class Tray
                 if (IsAdmin()) throw new SetupProblem("Close this and open setup normally, not as administrator. Otherwise the agent gets administrator rights.");
 
                 Start(step = 0);
+                if (!HaveWinget())
+                {
+                    try { InstallWinget(); }
+                    catch (SetupProblem) { if (FindGit() == null || FindPython() == null) throw; Add("winget did not install. Continuing without it."); }
+                }
+                Done(step);
+
+                Start(step = 1);
                 string git = FindGit();
                 if (git == null) { Winget("Git.Git"); git = FindGit(); }
                 if (git == null) throw new SetupProblem("Git did not install. Press Try again, and accept the Windows prompt if one appears.");
                 Done(step);
 
-                Start(step = 1);
+                Start(step = 2);
                 string python = FindPython();
                 if (python == null) { Winget("Python.Python.3.12"); python = FindPython(); }
                 if (python == null) throw new SetupProblem("Python 3.12 did not install. Press Try again.");
                 Done(step);
 
-                Start(step = 2);
+                Start(step = 3);
                 if (!File.Exists(Path.Combine(home, "launch-windows.ps1")))
                 {
                     if (Directory.Exists(home) && Directory.GetFileSystemEntries(home).Length > 0)
@@ -466,7 +474,7 @@ public static partial class Tray
                 }
                 Done(step);
 
-                Start(step = 3);
+                Start(step = 4);
                 string venv = VenvPython();
                 if (rebuild && Directory.Exists(Path.Combine(home, "venv"))) Directory.Delete(Path.Combine(home, "venv"), true);
                 if (!File.Exists(venv)) Must(python, "-m venv \"" + Path.Combine(home, "venv") + "\"", home, "Could not prepare Python.");
@@ -475,7 +483,7 @@ public static partial class Tray
                 Must(venv, "-m pip install --progress-bar off -r requirements.txt", home, failed);
                 Done(step);
 
-                Start(step = 4);
+                Start(step = 5);
                 string env = Path.Combine(home, ".env"), example = Path.Combine(home, ".env.example");
                 if (!File.Exists(env) && File.Exists(example)) File.Copy(example, env);
                 string marker = Path.Combine(home, "tray-nobrowser");
@@ -589,7 +597,7 @@ public static partial class Tray
                     var part = Regex.Match(text, @"^Receiving objects:\s+(\d+)%");
                     if (part.Success)
                     {
-                        int value = (2000 + int.Parse(part.Groups[1].Value) * 10) / StepNames.Length;
+                        int value = (3000 + int.Parse(part.Groups[1].Value) * 10) / StepNames.Length;
                         latest = text;
                         Ui(delegate { bar.Value = value; });
                         if (part.Groups[1].Value != "100") return; // one line in the log, not hundreds
@@ -610,22 +618,41 @@ public static partial class Tray
             }
         }
 
+        // Microsoft's own PowerShell module, used when Windows came without winget.
+        const string GetWinget = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " +
+            "[Net.ServicePointManager]::SecurityProtocol='Tls12'; " +
+            "Install-PackageProvider NuGet -Scope CurrentUser -Force | Out-Null; " +
+            "Install-Module Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force; " +
+            "Repair-WinGetPackageManager";
+
+        const string NoWinget = "Could not install winget. Get App Installer from the Microsoft Store, then press Try again.";
+
+        static bool HaveWinget() { return Ask(WingetPath(), "--version") != ""; }
+
+        void InstallWinget()
+        {
+            latest = "Downloading from Microsoft. This takes a while.";
+            Must(PowerShellProgram ?? "powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" + GetWinget + "\"", null, NoWinget);
+            if (!HaveWinget()) throw new SetupProblem(NoWinget);
+        }
+
         void Winget(string id)
         {
-            string winget = WingetProgram ?? "winget";
-            try
-            {
-                Must(winget, "install --id " + id + " -e --source winget --accept-source-agreements --accept-package-agreements", null, "");
-            }
+            try { Must(WingetPath(), "install --id " + id + " -e --source winget --accept-source-agreements --accept-package-agreements", null, ""); }
             catch (SetupProblem) { } // the check that follows decides
-            catch (System.ComponentModel.Win32Exception)
-            {
-                throw new SetupProblem("winget is missing. Install App Installer from the Microsoft Store, then try again.");
-            }
+            catch (System.ComponentModel.Win32Exception) { throw new SetupProblem(NoWinget); }
             // Pick up the folders the installer added to PATH.
             string path = Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.Machine) + ";" +
                           Environment.GetEnvironmentVariable("Path", EnvironmentVariableTarget.User);
             if (path.Length > 1) Environment.SetEnvironmentVariable("Path", path);
+        }
+
+        // A winget installed a moment ago is not on this program's PATH yet.
+        static string WingetPath()
+        {
+            if (WingetProgram != null) return WingetProgram;
+            string alias = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft\\WindowsApps\\winget.exe");
+            return File.Exists(alias) ? alias : "winget";
         }
 
         static string Ask(string program, string args)

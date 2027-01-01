@@ -17,7 +17,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 
 [assembly: AssemblyTitle("Odysseus Quick Installer")]
-[assembly: AssemblyVersion("0.1.21.0")]
+[assembly: AssemblyVersion("0.1.24.0")]
 [assembly: AssemblyProduct("Odysseus Quick Installer (unofficial)")]
 
 public static partial class Tray
@@ -364,9 +364,11 @@ public static partial class Tray
     {
         public Stats Data = new Stats();
         readonly float scale;
-        Point grab;
-        public Action Toggle;
-        readonly bool compact;
+        Point grab, origin;
+        bool held, moved;
+        public bool InSteps = true;
+        public Action Toggle, Moved;
+        bool compact;
         public Widget(float scale, bool onTop, bool compact)
         {
             this.compact = compact;
@@ -397,16 +399,60 @@ public static partial class Tray
             e.Graphics.ScaleTransform(scale, scale);
             DrawWidget(e.Graphics, Data, compact);
         }
+        public bool OnArrow(Point p) { return p.X > 224 * scale && p.Y < 34 * scale; }
+
+        // Folds or unfolds this same window, so its top left corner stays put.
+        public void Fold(bool on, int wantedY)
+        {
+            compact = on;
+            ClientSize = new Size((int)(WidgetWidth * scale), (int)((compact ? CompactHeight : WidgetHeight) * scale));
+            var screen = Screen.FromPoint(Location).WorkingArea;
+            Top = Math.Max(screen.Top, Math.Min(wantedY, screen.Bottom - Height));
+            Invalidate();
+        }
+
+        // One coordinate, counted in steps from the nearer screen edge.
+        public static int Snap(int at, int size, int low, int high, int step)
+        {
+            int last = high - size;
+            bool near = at + size / 2 < (low + high) / 2;
+            int steps = (int)Math.Round((near ? at - low : last - at) / (double)step);
+            return Math.Max(low, Math.Min(near ? low + steps * step : last - steps * step, last));
+        }
+
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            grab = e.Location;
-            if (e.Button == MouseButtons.Left && e.X > 224 * scale && e.Y < 34 * scale && Toggle != null) Toggle();
+            if (e.Button != MouseButtons.Left) return;
+            held = true; moved = false;
+            grab = Cursor.Position; origin = Location;
         }
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
-            if (e.Button == MouseButtons.Left) Location = new Point(Left + e.X - grab.X, Top + e.Y - grab.Y);
+            if (!held || e.Button != MouseButtons.Left) return;
+            var mouse = Cursor.Position;
+            int dx = mouse.X - grab.X, dy = mouse.Y - grab.Y;
+            // A small shake during a click is not a drag.
+            if (!moved && Math.Abs(dx) < 4 && Math.Abs(dy) < 4) return;
+            moved = true;
+            var at = new Point(origin.X + dx, origin.Y + dy);
+            if (InSteps)
+            {
+                var screen = Screen.FromPoint(mouse).WorkingArea;
+                int step = Math.Max(1, (int)Math.Round(8 * scale));
+                at.X = Snap(at.X, Width, screen.Left, screen.Right, step);
+                at.Y = Snap(at.Y, Height, screen.Top, screen.Bottom, step);
+            }
+            Location = at;
+        }
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (!held || e.Button != MouseButtons.Left) return;
+            held = false;
+            if (moved) { if (Moved != null) Moved(); }
+            else if (OnArrow(e.Location) && Toggle != null) Toggle();
         }
     }
 
@@ -1656,7 +1702,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
     }
 
     // ---------- installer and uninstaller ----------
-    const string Version = "0.1.21";
+    const string Version = "0.1.24";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\OdysseusTray";
 
     static string LinkPath(Environment.SpecialFolder folder, string name)
@@ -2118,12 +2164,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             if (widget != null) { widget.Close(); widget.Dispose(); widget = null; }
             if (Setting(settings, "widget", 1) == 0) return;
             widget = new Widget(scale, Setting(settings, "top", 0) == 1, Setting(settings, "compact", 0) == 1);
-            widget.Toggle = delegate
-            {
-                settings["compact"] = 1 - Setting(settings, "compact", 0); save();
-                // Rebuild after this click has finished.
-                marshalUi.BeginInvoke((Action)delegate { showWidget(); });
-            };
+            widget.InSteps = Setting(settings, "steps", 1) == 1;
             var area = Screen.PrimaryScreen.WorkingArea;
             var at = new Point(Setting(settings, "x", area.Right - widget.Width - (int)(16 * scale)),
                                Setting(settings, "y", area.Top + (int)(16 * scale)));
@@ -2131,11 +2172,17 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             at.X = Math.Max(screen.Left, Math.Min(at.X, screen.Right - widget.Width));
             at.Y = Math.Max(screen.Top, Math.Min(at.Y, screen.Bottom - widget.Height));
             widget.Location = at;
+            if (!settings.ContainsKey("y")) { settings["x"] = at.X; settings["y"] = at.Y; }
             widget.Data = latest;
             widget.ContextMenuStrip = menu;
-            widget.DoubleClick += delegate { openPage(); };
             var shown = widget;
-            widget.MouseUp += delegate { settings["x"] = shown.Left; settings["y"] = shown.Top; save(); };
+            widget.MouseDoubleClick += delegate(object o, MouseEventArgs e) { if (!shown.OnArrow(e.Location)) openPage(); };
+            widget.Moved = delegate { settings["x"] = shown.Left; settings["y"] = shown.Top; save(); };
+            widget.Toggle = delegate
+            {
+                settings["compact"] = 1 - Setting(settings, "compact", 0); save();
+                shown.Fold(Setting(settings, "compact", 0) == 1, Setting(settings, "y", shown.Top));
+            };
             widget.Show();
         };
 
@@ -2146,6 +2193,10 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         var compactItem = add("Shrink widget", delegate
         {
             settings["compact"] = 1 - Setting(settings, "compact", 0); save(); showWidget();
+        });
+        var stepItem = add("Move widget in steps", delegate
+        {
+            settings["steps"] = 1 - Setting(settings, "steps", 1); save(); showWidget();
         });
         var topItem = add("Keep widget on top", delegate
         {
@@ -2222,6 +2273,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             stopItem.Enabled = on;
             widgetItem.Tag = Setting(settings, "widget", 1) == 1;
             compactItem.Tag = Setting(settings, "compact", 0) == 1;
+            stepItem.Tag = Setting(settings, "steps", 1) == 1;
             topItem.Tag = Setting(settings, "top", 0) == 1;
             startupItem.Tag = StartsWithWindows();
         };

@@ -29,7 +29,7 @@ We render these images from the app's code and fill them with sample values.
 
 - 64-bit Windows 10 or 11
 - An NVIDIA GPU, if you want to see GPU, VRAM, temperature and power (the app asks `nvidia-smi`)
-- `winget`, if you are installing Odysseus fresh
+- An internet connection to install Odysseus. Setup installs `winget` if Windows lacks it
 
 ## Install
 
@@ -37,7 +37,7 @@ We render these images from the app's code and fill them with sample values.
 2. Double-click it. Windows shows a warning because the file is not code-signed. After verifying, click **More info**, then **Run anyway**. Smart App Control can block the file with no such button.
 3. Click **Next**, tick what you want, click **Install**, then **Finish**.
 
-Setup checks for Odysseus before it adds anything. If you do not have it, choose **Install Odysseus**. An installer window lists Git, Python 3.12, Odysseus and its packages, marks what you already have, and installs the rest when you press **Install**. You type no commands. The tray, widget and shortcuts are added after that. If you cancel, they are not.
+Setup checks for Odysseus before it adds anything. If you do not have it, choose **Install Odysseus**. An installer window lists winget, Git, Python 3.12, Odysseus and its packages, marks what you already have, and installs the rest when you press **Install**. You type no commands. The tray, widget and shortcuts are added after that. If you cancel, they are not.
 
 ## Verify the installer
 
