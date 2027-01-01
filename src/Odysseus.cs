@@ -1425,8 +1425,8 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         float k;
         using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
         var form = new Form { Text = setup ? "Odysseus Quick Installer Setup" : "Settings", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
-            StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10f), AutoScaleMode = AutoScaleMode.None };
-        form.ClientSize = new Size((int)(460 * k), (int)(376 * k));
+            StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10.5f), AutoScaleMode = AutoScaleMode.None };
+        form.ClientSize = new Size((int)(460 * k), (int)(446 * k));
         Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
         {
             c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
@@ -1437,25 +1437,30 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         bool newer = installed != Version;
         System.Version had;
         bool older = newer && System.Version.TryParse(installed ?? "", out had) && had > new System.Version(Version);
-        put(new Label { Text = !setup ? "Settings" : older ? "Install an older version" : newer ? "Update Odysseus Quick Installer" : "Reinstall or change settings", Font = UiFont(16f, FontStyle.Bold) }, 24, 16, 420, 34);
-        put(new Label { Text = !setup ? "Choose how the app should behave, then press Save." : older ? "You have " + installed + ". This setup holds " + Version + "." : newer ? "Check your settings, then press Update." : "You already have this version. Reinstalling repairs it.", ForeColor = Dim }, 24, 56, 420, 24);
-        string[] names = { "Open when Windows starts", "Show the panel on the desktop", "Shrink the panel", "Keep the panel above other windows",
+        put(new SmoothLabel { Text = !setup ? "Settings" : older ? "Install an older version" : newer ? "Update Odysseus Quick Installer" : "Reinstall or change settings", Font = UiFont(18f, FontStyle.Bold), UseCompatibleTextRendering = true }, 24, 14, 420, 42);
+        put(new Label { Text = !setup ? "Choose how the app should behave, then press Save." : older ? "You have " + installed + ". This setup holds " + Version + "." : newer ? "Check your settings, then press Update." : "You already have this version. Reinstalling repairs it.", ForeColor = Dim }, 24, 58, 420, 24);
+        string[] names = { "Open when Windows starts", "Show on the desktop", "Shrink to a small size", "Keep above other windows",
             "Put a shortcut on the desktop", "List it in the Start menu" };
         bool[] on = { StartsWithWindows(), Setting(values, "widget", 1) == 1, Setting(values, "compact", 0) == 1, Setting(values, "top", 0) == 1,
             HasShortcut(Environment.SpecialFolder.DesktopDirectory), HasShortcut(Environment.SpecialFolder.Programs) };
         boxes = new CheckBox[names.Length];
         for (int i = 0; i < names.Length; i++)
         {
-            boxes[i] = new CheckBox { Text = names[i], Checked = on[i] };
-            put(boxes[i], 26, 94 + i * 32, 420, 28);
+            boxes[i] = new DarkCheck { Text = names[i], Checked = on[i] };
         }
-        put(new Label { Text = "Version " + Version, ForeColor = Dim, Font = UiFont(8.5f) }, 25, 290, 200, 20);
+        // The order of the list stays; only the places group them.
+        put(Section("Desktop widget"), 24, 94, 420, 26);
+        for (int i = 1; i <= 3; i++) put(boxes[i], 26, 122 + (i - 1) * 30, 420, 28);
+        put(Section("Startup and shortcuts"), 24, 226, 420, 26);
+        int[] others = { 0, 4, 5 };
+        for (int i = 0; i < others.Length; i++) put(boxes[others[i]], 26, 254 + i * 30, 420, 28);
+        put(new Label { Text = "Version " + Version, ForeColor = Dim, Font = UiFont(9f) }, 25, 356, 200, 20);
         var remove = new RoundButton { Text = "Uninstall...", DialogResult = DialogResult.Abort, BackColor = Hover };
         var go = new RoundButton { Text = !setup ? "Save" : older ? "Go back" : newer ? "Update" : "Reinstall", DialogResult = DialogResult.OK, BackColor = Accent, ForeColor = Back };
         var cancel = new RoundButton { Text = "Cancel", DialogResult = DialogResult.Cancel, BackColor = Hover };
-        put(remove, 24, 320, 110, 34);
-        put(go, 232, 320, 104, 34);
-        put(cancel, 342, 320, 94, 34);
+        put(remove, 24, 390, 110, 34);
+        put(go, 232, 390, 104, 34);
+        put(cancel, 342, 390, 94, 34);
         form.AcceptButton = go; form.CancelButton = cancel;
         form.Shown += delegate { int dark = 1; DwmSetWindowAttribute(form.Handle, 20, ref dark, 4); };
         return form;
