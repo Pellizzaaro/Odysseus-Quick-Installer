@@ -300,7 +300,7 @@ public static partial class Tray
     public static void DrawWidget(Graphics g, Stats s, bool compact)
     {
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
         g.Clear(Back);
         using (var title = UiFont(15f, FontStyle.Bold, GraphicsUnit.Pixel))
         using (var text = UiFont(12f, FontStyle.Regular, GraphicsUnit.Pixel))
@@ -1203,15 +1203,14 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
                 using (var brush = new SolidBrush(fill)) g.FillPath(brush, path);
                 if (Focused && ShowFocusCues) using (var pen = new Pen(Fore)) g.DrawPath(pen, path);
             }
-            TextRenderer.DrawText(g, Text, Font, ClientRectangle, Enabled ? ForeColor : Dim,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            DrawText(g, Text, Font, Enabled ? ForeColor : Dim, ClientRectangle, ContentAlignment.MiddleCenter);
         }
     }
 
     class RoundBar : Control
     {
         int amount;
-        public int Value { get { return amount; } set { amount = Math.Max(0, Math.Min(1000, value)); Invalidate(); } }
+        public int Value { get { return amount; } set { int v = Math.Max(0, Math.Min(1000, value)); if (v != amount) { amount = v; Invalidate(); } } }
         public RoundBar()
         {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
@@ -1244,7 +1243,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             float k;
             using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
             var form = new Form { Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
-                StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10f),
+                StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10.5f),
                 AutoScaleMode = AutoScaleMode.None, TopMost = true };
             var label = new Label { Text = text, AutoSize = true, MaximumSize = new Size((int)(420 * k), 0), Location = new Point((int)(24 * k), (int)(22 * k)) };
             form.Controls.Add(label);
@@ -1535,7 +1534,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         form.MaximizeBox = false; form.MinimizeBox = false;
         form.StartPosition = FormStartPosition.CenterScreen;
         form.BackColor = Back; form.ForeColor = Fore;
-        form.Font = UiFont(10f);
+        form.Font = UiFont(10.5f);
         form.AutoScaleMode = AutoScaleMode.None;
         form.ClientSize = new Size((int)(420 * k), (int)(310 * k));
         Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)

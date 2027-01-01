@@ -18,9 +18,9 @@ public static partial class Tray
 {
     // ---------- the Outfit font ----------
     [DllImport("gdi32.dll")] static extern IntPtr AddFontMemResourceEx(IntPtr font, uint size, IntPtr reserved, ref uint count);
-    static readonly PrivateFontCollection fonts = new PrivateFontCollection();
+    static readonly List<PrivateFontCollection> fonts = new List<PrivateFontCollection>(); // kept alive with the program
     static bool fontsLoaded;
-    static FontFamily[] families; // kept: a collected family object breaks its fonts
+    static FontFamily[] families; // regular, heading; kept: a collected family object breaks its fonts
 
     static void LoadFonts()
     {
@@ -36,21 +36,58 @@ public static partial class Tray
                 // Kept for the life of the program: both font systems read from this memory.
                 IntPtr memory = Marshal.AllocCoTaskMem(data.Length);
                 Marshal.Copy(data, 0, memory, data.Length);
-                fonts.AddMemoryFont(memory, data.Length);
+                var one = new PrivateFontCollection();
+                one.AddMemoryFont(memory, data.Length);
+                fonts.Add(one);
                 try { uint count = 0; AddFontMemResourceEx(memory, (uint)data.Length, IntPtr.Zero, ref count); }
                 catch (Exception) { } // not on Windows
             }
-        families = fonts.Families;
+        if (fonts.Count == 2 && fonts[0].Families.Length > 0 && fonts[1].Families.Length > 0)
+            families = new FontFamily[] { fonts[0].Families[0], fonts[1].Families[0] };
     }
 
     // Falls back to Segoe UI if the font cannot be loaded.
     public static Font UiFont(float size, FontStyle style = FontStyle.Regular, GraphicsUnit unit = GraphicsUnit.Point)
     {
         LoadFonts();
-        string wanted = style == FontStyle.Bold ? "Outfit SemiBold" : "Outfit";
-        foreach (var family in families)
-            if (family.Name == wanted) return new Font(family, size, FontStyle.Regular, unit);
+        if (families != null) return new Font(families[style == FontStyle.Bold ? 1 : 0], size, FontStyle.Regular, unit);
         return new Font("Segoe UI", size, style, unit);
+    }
+
+    // Panels and labels that draw off screen first, so repainting them does not flicker.
+    class SmoothPanel : Panel { public SmoothPanel() { DoubleBuffered = true; ResizeRedraw = true; } }
+    class SmoothLabel : Label
+    {
+        public SmoothLabel() { DoubleBuffered = true; }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            // Smooth edges in all directions for headings, which are drawn with GDI+.
+            if (UseCompatibleTextRendering) e.Graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            base.OnPaint(e);
+        }
+    }
+
+    static bool IsHeading(Font font) { return families != null && font.FontFamily.Name == families[1].Name; }
+
+    // The heading font only shows through GDI+; everything else uses the sharper Windows text drawing.
+    static void DrawText(Graphics g, string text, Font font, Color color, Rectangle area, ContentAlignment align)
+    {
+        bool centred = align == ContentAlignment.MiddleCenter;
+        if (!IsHeading(font))
+        {
+            TextRenderer.DrawText(g, text, font, area, color, TextFormatFlags.NoPrefix |
+                (centred ? TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter :
+                 align == ContentAlignment.MiddleLeft ? TextFormatFlags.Left | TextFormatFlags.VerticalCenter : TextFormatFlags.Left));
+            return;
+        }
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        using (var brush = new SolidBrush(color))
+        using (var format = new StringFormat { FormatFlags = StringFormatFlags.NoWrap })
+        {
+            if (centred) { format.Alignment = StringAlignment.Center; format.LineAlignment = StringAlignment.Center; }
+            if (align == ContentAlignment.MiddleLeft) format.LineAlignment = StringAlignment.Center;
+            g.DrawString(text, font, brush, area, format);
+        }
     }
 
     // A checkbox drawn as an on/off switch.
