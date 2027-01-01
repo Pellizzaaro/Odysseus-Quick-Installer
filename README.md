@@ -2,7 +2,7 @@
 
 > **Not associated with PewDiePie.** This is an independent, unofficial project. PewDiePie did not make, review, sponsor or endorse it, and neither did the maintainers of [Odysseus](https://github.com/odysseus-dev/odysseus). Report problems with this app here, not to them.
 
-An installer that makes Odysseus, the self-hosted AI workspace, easier to set up on Windows, with or without Docker. It also adds Odysseus Companion, an app with a tray icon, a desktop widget and an Ajax model download, and works with an existing native or Docker installation.
+An installer that makes Odysseus, the self-hosted AI workspace, easier to set up on Windows, with or without Docker. It also adds Odysseus Companion, an app with a tray icon, a desktop widget and a quicker way to download Ajax, and works with an existing native or Docker installation.
 
 ## Know this before you install
 
@@ -19,7 +19,7 @@ To keep those commands in a sandbox instead, choose **In Docker, using WSL 2** d
 | Installer | Sets up Odysseus directly on Windows, or in Docker with WSL 2 |
 | Tray icon | Starts and stops the server and the model from the tray icon |
 | Widget | Shows GPU, memory, CPU, temperature and reply speed |
-| Model window | Downloads Ajax 9B (GGUF) from Hugging Face and adds it to Odysseus, without Cookbook |
+| Model window | Downloads Ajax 9B (GGUF) in fewer steps than Cookbook, the download tool in Odysseus, and adds it to Odysseus |
 | Log window | Shows what the server and model report |
 | Uninstaller | Removes everything in one run, or only the tray and widget |
 
@@ -62,7 +62,7 @@ Both install `winget` first if Windows lacks it, and keep what you already have.
 
 ## Download the model
 
-On first run a window offers to download Ajax. Pick **Standard** if unsure and press **Download**. To download nothing for now, pick **Skip** and press **Continue**; the tray menu has **Download the Ajax model...** for when you want it. **Choose what runs it** lets you pick the graphics card or the processor and RAM. If llama.cpp is missing, the app asks to install it. The app does not include the tool router; start it from Cookbook.
+Odysseus can already download Ajax through Cookbook. This is a quicker way: on first run, a window offers to download it. Pick **Standard** if unsure and press **Download**. To download nothing for now, pick **Skip** and press **Continue**; the tray menu has **Download the Ajax model...** for when you want it. **Choose what runs it** lets you pick the graphics card or the processor and RAM. If llama.cpp is missing, the app asks to install it. The app does not include the tool router; start it from Cookbook.
 
 The tray looks for your Odysseus in the usual folders and in Docker. If it finds none, you can pick the folder or install Odysseus.
 
