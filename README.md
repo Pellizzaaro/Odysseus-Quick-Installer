@@ -10,7 +10,7 @@ Without Docker, Odysseus runs as your Windows user. Its AI agent can run command
 
 To stop the agent from running commands, open **Settings > Agent Tools > Agent** in Odysseus and turn off **Run commands without a sandbox**. Odysseus turns it on by default. Chat works either way.
 
-To keep those commands in a sandbox instead, [run Odysseus in Docker](https://github.com/odysseus-dev/odysseus). This app controls that version too.
+To keep those commands in a sandbox instead, [run Odysseus in Docker](https://github.com/odysseus-dev/odysseus).
 
 ## What it does
 
