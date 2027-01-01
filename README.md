@@ -8,9 +8,9 @@ An installer that makes Odysseus, the self-hosted AI workspace, easier to set up
 
 | Part | What it does |
 |---|---|
-| Installer | Sets up Odysseus without Docker; you review the list, press Install and watch the progress |
-| Tray icon | Starts and stops the server and the model from next to the clock |
-| Widget | Shows GPU, memory, CPU, temperature and reply speed; collapses when you want |
+| Installer | Sets up Odysseus without Docker |
+| Tray icon | Starts and stops the server and the model from the tray icon |
+| Widget | Shows GPU, memory, CPU, temperature and reply speed; |
 | Model window | Downloads Ajax 9B (GGUF) from Hugging Face and adds it to Odysseus, without Cookbook |
 | Log window | Shows what the server and model report |
 | Uninstaller | Removes everything in one run, or only the tray and widget |
