@@ -737,7 +737,7 @@ echo wait >> $d/start.sh
                 Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(20, 21, 26), ForeColor = Fore,
                 Font = new Font("Consolas", 9.5f), MaxLength = 0 };
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = (int)(44 * k), Padding = new Padding((int)(8 * k)) };
-            var follow = new CheckBox { Text = "Keep updating (untick to read or select)", Checked = true, AutoSize = true, Font = UiFont(9.5f) };
+            var follow = new DarkCheck { Text = "Keep updating (untick to read or select)", Checked = true, AutoSize = true, Font = UiFont(9.5f) };
             var copy = new RoundButton { Text = "Copy all", BackColor = Hover, AutoSize = true, Font = UiFont(9f) };
             copy.Click += delegate { if (box.TextLength > 0) Clipboard.SetText(box.Text); };
             bar.Controls.Add(follow); bar.Controls.Add(copy);
@@ -761,8 +761,10 @@ echo wait >> $d/start.sh
                         {
                             reading = false;
                             if (text == last || (!follow.Checked && last != null)) return;
+                            // Adding only the new lines keeps the window still.
+                            if (last != null && text.StartsWith(last, StringComparison.Ordinal)) box.AppendText(text.Substring(last.Length));
+                            else box.Text = text;
                             last = text;
-                            box.Text = text;
                             box.SelectionStart = box.TextLength; box.ScrollToCaret();
                         });
                     }
