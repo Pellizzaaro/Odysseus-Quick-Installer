@@ -1,47 +1,16 @@
-Odysseus Quick Installer Free Redistribution License
+MIT License
 
 Copyright (c) 2027 Luiz Pellizzaro
 
-Permission is granted, free of charge, to anyone who obtains a copy of
-Odysseus Quick Installer, including Odysseus Companion, and its accompanying
-documentation (the "Software") to use, copy, modify, merge, publish, and
-distribute the Software, subject to the following conditions.
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
 
-1. Use and creative work
-
-You may use the Software for any purpose, including paid client work,
-commercial production, and internal company use. You may sell or license
-content and other output created with the Software. These terms do not
-apply to that output unless it includes a copy or substantial portion of
-the Software itself. No credit is required in that output or client work.
-
-2. Free redistribution only
-
-You may distribute the Software, in source or compiled form, only free
-of charge. This rule also applies to modified versions, derivative works,
-and substantial portions of the Software.
-
-You may not sell, rent, or charge a license fee for any of the above,
-include them in a paid product, bundle, or service, or require a purchase,
-subscription, membership fee, donation, or other payment for access.
-You may charge for work performed using the Software, provided you do
-not charge for the Software itself or for access to it.
-
-3. Attribution and continued permissions
-
-Include this entire license and the copyright notice above in all copies
-or substantial portions of the Software. Distribute modified versions
-and derivative works under these same terms. You may add your own
-copyright notice for your contributions.
-
-4. Other people's work
-
-These terms do not cover the Outfit font included with the Software, or
-Odysseus and the other programs that the Software downloads. Each keeps
-its own license.
-
-Any exception requires separate written permission from the copyright
-holder.
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

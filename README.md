@@ -108,4 +108,4 @@ Optional. [Ko-fi](https://ko-fi.com/pellizzaro), or Bitcoin (BTC) only: `bc1q90z
 
 The app includes the [Outfit](https://github.com/Outfitio/Outfit-Fonts) font under the [SIL Open Font License](assets/fonts/OFL.txt).
 
-Free to use for any purpose, paid work included, under the [Odysseus Quick Installer Free Redistribution License](LICENSE). You may change and share it, but only free of charge and with the license and credit to Luiz Pellizzaro included. Odysseus has its own license (AGPL-3.0-or-later) and is downloaded from its repository, not bundled here.
+[MIT](LICENSE)
