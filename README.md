@@ -1,19 +1,21 @@
-![Odysseus Tray](assets/banner.png)
+![Odysseus Quick Installer](assets/banner.png)
 
 > **Not associated with PewDiePie.** This is an independent, unofficial project. PewDiePie did not make, review, sponsor or endorse it, and neither did the maintainers of [Odysseus](https://github.com/odysseus-dev/odysseus). Report problems with this app here, not to them.
 
 An installer that makes Odysseus, the self-hosted AI workspace, easier to set up on Windows without Docker. It also adds a tray icon, a desktop widget and an Ajax model download, and works with an existing native or Docker installation.
 
-## Features
+## What it does
 
-| Feature | What you get |
+| Part | What it does |
 |---|---|
-| Installer | Sets up Odysseus without Docker; you confirm each download instead of typing commands |
-| Tray icon | Start and stop the server and the model from next to the clock |
-| Widget | GPU, memory, CPU, temperature and reply speed, with a small collapsed view |
-| Model setup | Downloads Ajax 9B (GGUF) from Hugging Face and adds it to Odysseus, without Cookbook |
-| Logs | Server and model logs in the app's own window |
-| Uninstall | Remove the tray only, or the tray together with Odysseus |
+| Installer | Sets up Odysseus without Docker; you review the list, press Install and watch the progress |
+| Tray icon | Starts and stops the server and the model from next to the clock |
+| Widget | Shows GPU, memory, CPU, temperature and reply speed; collapses when you want |
+| Model window | Downloads Ajax 9B (GGUF) from Hugging Face and adds it to Odysseus, without Cookbook |
+| Log window | Shows what the server and model report |
+| Uninstaller | Removes the tray only, or the tray and Odysseus |
+
+<img src="assets/installer.png" alt="Installer window listing what gets installed" width="600">
 
 <p>
 <img src="assets/menu.png" alt="Tray menu" height="360">
@@ -26,22 +28,22 @@ An installer that makes Odysseus, the self-hosted AI workspace, easier to set up
 <img src="assets/uninstall.png" alt="Uninstall choices" width="400">
 </p>
 
-The images are rendered from the app's code with sample values.
+We render these images from the app's code and fill them with sample values.
 
-## Requirements
+## What you need
 
 - 64-bit Windows 10 or 11
-- An NVIDIA GPU for the GPU, VRAM, temperature and power readings (read through `nvidia-smi`)
-- For a new installation: `winget`
+- An NVIDIA GPU, if you want to see GPU, VRAM, temperature and power (the app asks `nvidia-smi`)
+- `winget`, if you are installing Odysseus fresh
 
 ## Install
 
-1. Download `OdysseusTray-Setup-<version>.exe` from this repository's Releases page. Do not use copies from other sites.
+1. Download `Odysseus-Quick-Installer-<version>.exe` from this repository's Releases page. Do not use copies from other sites.
 2. [Verify the file](#verify-the-installer).
 3. Double-click it. Windows shows a warning because the file is not code-signed. After verifying, click **More info**, then **Run anyway**. Smart App Control can block the file with no such button.
 4. Click **Next**, tick what you want, click **Install**, then **Finish**. A gauge icon appears next to the clock, sometimes under the small `^` arrow.
 
-Setup checks for Odysseus before it adds anything. If you do not have it, choose **Install Odysseus**. A window goes through Git, Python 3.12, the Odysseus download and its packages, asking before each install. You answer `y` instead of typing the commands from a setup guide. The tray, widget and shortcuts are added after that. If you cancel, they are not.
+Setup checks for Odysseus before it adds anything. If you do not have it, choose **Install Odysseus**. An installer window lists Git, Python 3.12, Odysseus and its packages, marks what you already have, and installs the rest when you press **Install**. You type no commands. The tray, widget and shortcuts are added after that. If you cancel, they are not.
 
 ## Verify the installer
 
@@ -50,18 +52,18 @@ Run these in PowerShell, in the folder that holds the download.
 **Checksum.** The result must match the line in the `.sha256` file on the same release. This detects a damaged or swapped file.
 
 ```powershell
-Get-FileHash .\OdysseusTray-Setup-<version>.exe -Algorithm SHA256
+Get-FileHash .\Odysseus-Quick-Installer-<version>.exe -Algorithm SHA256
 ```
 
-**Build origin.** With [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) installed and signed in, this confirms that this repository's GitHub Actions workflow built the file:
+**Build origin.** This record exists only for releases built while the repository is public. With [GitHub CLI](https://cli.github.com/manual/gh_attestation_verify) installed and signed in, this confirms that this repository's GitHub Actions workflow built the file:
 
 ```powershell
-gh attestation verify .\OdysseusTray-Setup-<version>.exe --repo YOUR-NAME/odysseus-tray
+gh attestation verify .\Odysseus-Quick-Installer-<version>.exe --repo Pellizzaaro/Odysseus-Quick-Installer
 ```
 
 **Virus scan.** Right-click the file and choose **Scan with Microsoft Defender**, or upload it to [VirusTotal](https://www.virustotal.com). Keep your antivirus on during setup.
 
-These checks show where the file came from and whether known scanners flag it. They do not prove that the code has no faults. To judge that, read [`src/Odysseus.cs`](src/Odysseus.cs), [`src/install.ps1`](src/install.ps1) and [`installer/setup.nsi`](installer/setup.nsi), or build from them yourself:
+These checks show where the file came from and whether known scanners flag it. They do not prove that the code has no faults. To judge that, read [`src/Odysseus.cs`](src/Odysseus.cs), [`src/SetupWizard.cs`](src/SetupWizard.cs) and [`installer/setup.nsi`](installer/setup.nsi), or build from them yourself:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
@@ -95,17 +97,20 @@ Right-click the tray icon, choose **Settings...**, then press **Uninstall...**. 
 - **Stop server** runs `docker compose stop`. **Exit** leaves the containers running.
 - Model controls run `docker exec` in the Odysseus container. The saved launch settings, including environment variables such as `HF_TOKEN`, are written to `data/tray-model` in your Odysseus folder. Do not share that folder.
 
-## Limits
+## Know what it does not do
 
 - **Stop model** ends every `llama-server` and `llama_cpp.server` process on the PC and in the Odysseus container, including ones started by other programs.
 - Cookbook can show a model as stopped after you restart it from the tray.
 - On a native install, **Exit** also closes the server and models that the tray started.
 - Native Odysseus on Windows runs agent commands without a sandbox ([setup guide](https://github.com/odysseus-dev/odysseus/blob/main/website/setup.md)). Review that setting before using the agent.
 
-## Project status
+## What has been tested
 
-Early version. Setup and uninstall have been run on one Windows 11 PC. Model download and Docker control have not been confirmed on Windows.
+This is an early version. We have run setup and uninstall on one Windows 11 PC. We have not yet confirmed model download or Docker control on Windows.
+
 
 ## License
+
+The app includes the [Outfit](https://github.com/Outfitio/Outfit-Fonts) font under the [SIL Open Font License](assets/fonts/OFL.txt).
 
 MIT. Odysseus has its own license (AGPL-3.0-or-later) and is downloaded from its repository, not bundled here.

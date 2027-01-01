@@ -433,16 +433,13 @@ public static partial class Tray
 
     static bool RunSetup()
     {
-        string script = Path.Combine(Path.GetTempPath(), "odysseus-setup-" + Guid.NewGuid().ToString("N") + ".ps1");
-        using (var from = Assembly.GetExecutingAssembly().GetManifestResourceStream("install.ps1"))
-        using (var to = File.Create(script)) from.CopyTo(to);
-        try
+        string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "odysseus");
+        using (var wizard = new SetupWizard(home))
         {
-            var info = new ProcessStartInfo("powershell.exe", "-NoProfile -ExecutionPolicy Bypass -File \"" + script + "\"");
-            info.UseShellExecute = true;
-            using (var p = Process.Start(info)) { p.WaitForExit(); return p.ExitCode == 0; }
+            wizard.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            wizard.ShowDialog();
+            return wizard.Succeeded;
         }
-        finally { try { File.Delete(script); } catch { } }
     }
 
 
@@ -739,8 +736,8 @@ echo wait >> $d/start.sh
                 Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Color.FromArgb(20, 21, 26), ForeColor = Fore,
                 Font = new Font("Consolas", 9.5f), MaxLength = 0 };
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = (int)(44 * k), Padding = new Padding((int)(8 * k)) };
-            var follow = new CheckBox { Text = "Keep updating (untick to read or select)", Checked = true, AutoSize = true, Font = new Font("Segoe UI", 9.5f) };
-            var copy = new RoundButton { Text = "Copy all", BackColor = Hover, AutoSize = true, Font = new Font("Segoe UI", 9f) };
+            var follow = new CheckBox { Text = "Keep updating (untick to read or select)", Checked = true, AutoSize = true, Font = UiFont(9.5f) };
+            var copy = new RoundButton { Text = "Copy all", BackColor = Hover, AutoSize = true, Font = UiFont(9f) };
             copy.Click += delegate { if (box.TextLength > 0) Clipboard.SetText(box.Text); };
             bar.Controls.Add(follow); bar.Controls.Add(copy);
             Controls.Add(box); Controls.Add(bar);
@@ -1184,6 +1181,28 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         }
     }
 
+    class RoundBar : Control
+    {
+        int amount;
+        public int Value { get { return amount; } set { amount = Math.Max(0, Math.Min(1000, value)); Invalidate(); } }
+        public RoundBar()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            e.Graphics.Clear(Parent == null ? Back : Parent.BackColor);
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            var area = new RectangleF(0, 0, Width - 1, Height - 1);
+            using (var path = Round(area, area.Height / 2))
+            using (var brush = new SolidBrush(Hover)) e.Graphics.FillPath(brush, path);
+            area.Width = area.Width * amount / 1000f;
+            if (area.Width < area.Height) return;
+            using (var path = Round(area, area.Height / 2))
+            using (var brush = new SolidBrush(Accent)) e.Graphics.FillPath(brush, path);
+        }
+    }
+
     static class Box
     {
         public static DialogResult Show(string text, string title) { return Show(text, title, MessageBoxButtons.OK); }
@@ -1198,7 +1217,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             float k;
             using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
             var form = new Form { Text = title, FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
-                StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = new Font("Segoe UI", 10f),
+                StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10f),
                 AutoScaleMode = AutoScaleMode.None, TopMost = true };
             var label = new Label { Text = text, AutoSize = true, MaximumSize = new Size((int)(420 * k), 0), Location = new Point((int)(24 * k), (int)(22 * k)) };
             form.Controls.Add(label);
@@ -1252,8 +1271,8 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
     {
         float k;
         using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
-        var form = new Form { Text = setup ? "Odysseus Tray Setup" : "Settings", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
-            StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = new Font("Segoe UI", 10f), AutoScaleMode = AutoScaleMode.None };
+        var form = new Form { Text = setup ? "Odysseus Quick Installer Setup" : "Settings", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+            StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10f), AutoScaleMode = AutoScaleMode.None };
         form.ClientSize = new Size((int)(460 * k), (int)(376 * k));
         Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
         {
@@ -1395,12 +1414,12 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         float k;
         using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
         var form = new Form();
-        form.Text = "Odysseus Tray Setup";
+        form.Text = "Odysseus Quick Installer Setup";
         form.FormBorderStyle = FormBorderStyle.FixedDialog;
         form.MaximizeBox = false; form.MinimizeBox = false;
         form.StartPosition = FormStartPosition.CenterScreen;
         form.BackColor = Back; form.ForeColor = Fore;
-        form.Font = new Font("Segoe UI", 10f);
+        form.Font = UiFont(10f);
         form.AutoScaleMode = AutoScaleMode.None;
         form.ClientSize = new Size((int)(420 * k), (int)(310 * k));
         Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
@@ -1637,7 +1656,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         menu.ShowImageMargin = false;
         menu.ShowCheckMargin = false;
         menu.BackColor = Back;
-        menu.Font = new Font("Segoe UI", 10f);
+        menu.Font = UiFont(10f);
         float scale;
         using (var g = Graphics.FromHwnd(IntPtr.Zero)) scale = g.DpiX / 96f;
         menu.Padding = new Padding(0, (int)(6 * scale), 0, (int)(6 * scale));

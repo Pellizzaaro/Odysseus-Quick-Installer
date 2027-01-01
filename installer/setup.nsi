@@ -32,21 +32,23 @@ RequestExecutionLevel user
   ; System.dll plugin in $PLUGINSDIR is not a .NET library.
   SetOutPath "$PLUGINSDIR\src"
   File "/oname=tray.cs" "..\src\Odysseus.cs"
-  File "..\src\install.ps1"
+  File "/oname=wizard.cs" "..\src\SetupWizard.cs"
+  File "..\assets\fonts\Outfit.ttf"
+  File "..\assets\fonts\Outfit-SemiBold.ttf"
   File "..\assets\icon.ico"
   StrCpy $1 "$WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
   IfFileExists "$1" +3
-    MessageBox MB_ICONSTOP "A part of Windows needed for setup is missing:$\r$\n$1" /SD IDOK
+    MessageBox MB_ICONSTOP "Setup needs a part of Windows that it cannot find:$\r$\n$1" /SD IDOK
     Abort
-  nsExec::ExecToLog '"$1" /nologo /target:winexe /platform:x64 "/out:${OUT}" "/win32icon:$PLUGINSDIR\src\icon.ico" "/resource:$PLUGINSDIR\src\install.ps1,install.ps1" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll "$PLUGINSDIR\src\tray.cs"'
+  nsExec::ExecToLog '"$1" /nologo /target:winexe /platform:x64 "/out:${OUT}" "/win32icon:$PLUGINSDIR\src\icon.ico" "/resource:$PLUGINSDIR\src\Outfit.ttf,Outfit.ttf" "/resource:$PLUGINSDIR\src\Outfit-SemiBold.ttf,Outfit-SemiBold.ttf" /r:System.Windows.Forms.dll /r:System.Drawing.dll /r:System.Management.dll "$PLUGINSDIR\src\tray.cs" "$PLUGINSDIR\src\wizard.cs"'
   Pop $0
   StrCmp $0 "0" +4
     SetDetailsView show
-    MessageBox MB_ICONSTOP "Odysseus Tray could not be built on this PC. The reason is in the last line of the list." /SD IDOK
+    MessageBox MB_ICONSTOP "Could not build Odysseus Quick Installer on this PC. Read the last line of the list to see why." /SD IDOK
     Abort
 !macroend
 
-Section "The app (needed)" SecApp
+Section "Install the app (needed)" SecApp
   SectionIn RO
   !insertmacro BuildApp "$PLUGINSDIR\src\OdysseusTray.exe"
   ; Odysseus first. Nothing is added to the PC until it is there.
@@ -126,6 +128,12 @@ SectionEnd
 
 ; Already installed: show the app's settings window (update, change settings or uninstall).
 Function .onInit
+  ; One setup window at a time.
+  System::Call 'kernel32::CreateMutex(p 0, i 0, t "OdysseusTraySetup") p .r1 ?e'
+  Pop $0
+  StrCmp $0 "183" 0 +3
+    MessageBox MB_ICONINFORMATION "Setup already runs. Finish that window first." /SD IDOK
+    Abort
   IfSilent done
   IfFileExists "$INSTDIR\OdysseusTray.exe" 0 done
     !insertmacro BuildApp "$PLUGINSDIR\OdysseusTraySettings.exe"
