@@ -17,7 +17,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 
 [assembly: AssemblyTitle("Odysseus Quick Installer")]
-[assembly: AssemblyVersion("0.1.24.0")]
+[assembly: AssemblyVersion("0.1.25.0")]
 [assembly: AssemblyProduct("Odysseus Quick Installer (unofficial)")]
 
 public static partial class Tray
@@ -1047,8 +1047,15 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             {
                 if (llama == null)
                 {
+                    if (!SetupWizard.HaveWinget())
+                    {
+                        Say("Installing winget first. This takes a while...", -1);
+                        int wingetExit;
+                        Run("powershell.exe", SetupWizard.GetWinget, null, null, 900000, out wingetExit);
+                        if (!SetupWizard.HaveWinget()) throw new IOException(SetupWizard.NoWinget);
+                    }
                     Say("Installing llama.cpp. Watch the black window...", -1);
-                    using (var w = Process.Start("winget", "install --id ggml.llamacpp -e --source winget")) w.WaitForExit();
+                    using (var w = Process.Start(SetupWizard.WingetPath(), "install --id ggml.llamacpp -e --source winget")) w.WaitForExit();
                     llama = FindLlama();
                     if (llama == null) throw new IOException("llama.cpp is still missing. Restart your PC and try again.");
                 }
@@ -1702,7 +1709,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
     }
 
     // ---------- installer and uninstaller ----------
-    const string Version = "0.1.24";
+    const string Version = "0.1.25";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\OdysseusTray";
 
     static string LinkPath(Environment.SpecialFolder folder, string name)

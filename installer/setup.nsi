@@ -8,13 +8,13 @@ Var Update
 Var Open
 
 Name "Odysseus Quick Installer"
-OutFile "..\dist\Odysseus-Quick-Installer-0.1.24.exe"
+OutFile "..\dist\Odysseus-Quick-Installer-0.1.25.exe"
 InstallDir "$LOCALAPPDATA\OdysseusTray"
 RequestExecutionLevel user
 !define MUI_ICON "..\assets\icon.ico"
 ; Setup's own pages use Outfit; .onInit loads it from setup itself before they appear.
 SetFont "Outfit" 10
-!define VERSION "0.1.24"
+!define VERSION "0.1.25"
 BrandingText "Odysseus Quick Installer ${VERSION}"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "..\assets\setup-side.bmp"
 ; Without this Windows enlarges the whole window as a picture on scaled screens.

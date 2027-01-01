@@ -442,12 +442,19 @@ public static partial class Tray
                 if (IsAdmin()) throw new SetupProblem("Close this and open setup normally, not as administrator. Otherwise the agent gets administrator rights.");
 
                 Start(step = 0);
+                bool gotWinget = true;
                 if (!HaveWinget())
                 {
                     try { InstallWinget(); }
-                    catch (SetupProblem) { if (FindGit() == null || FindPython() == null) throw; Add("winget did not install. Continuing without it."); }
+                    catch (SetupProblem)
+                    {
+                        if (FindGit() == null || FindPython() == null) throw;
+                        gotWinget = false;
+                        Add("winget did not install. Continuing, because Git and Python are here.");
+                    }
                 }
                 Done(step);
+                if (!gotWinget) Ui(delegate { state[0] = 3; rail.Invalidate(); });
 
                 Start(step = 1);
                 string git = FindGit();
@@ -619,20 +626,21 @@ public static partial class Tray
         }
 
         // Microsoft's own PowerShell module, used when Windows came without winget.
-        const string GetWinget = "$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " +
+        public const string GetWinget = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; " +
             "[Net.ServicePointManager]::SecurityProtocol='Tls12'; " +
             "Install-PackageProvider NuGet -Scope CurrentUser -Force | Out-Null; " +
             "Install-Module Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -Force; " +
-            "Repair-WinGetPackageManager";
+            "Repair-WinGetPackageManager\"";
 
-        const string NoWinget = "Could not install winget. Get App Installer from the Microsoft Store, then press Try again.";
+        public const string NoWinget = "Could not install winget. Get App Installer from the Microsoft Store, then try again.";
 
-        static bool HaveWinget() { return Ask(WingetPath(), "--version") != ""; }
+        public static bool HaveWinget() { return Ask(WingetPath(), "--version") != ""; }
 
         void InstallWinget()
         {
-            latest = "Downloading from Microsoft. This takes a while.";
-            Must(PowerShellProgram ?? "powershell.exe", "-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" + GetWinget + "\"", null, NoWinget);
+            // Queued like the step heading, which would otherwise clear it.
+            Ui(delegate { activity.Text = "Downloading from Microsoft. This takes a while."; });
+            Must(PowerShellProgram ?? "powershell.exe", GetWinget, null, NoWinget);
             if (!HaveWinget()) throw new SetupProblem(NoWinget);
         }
 
@@ -648,7 +656,7 @@ public static partial class Tray
         }
 
         // A winget installed a moment ago is not on this program's PATH yet.
-        static string WingetPath()
+        public static string WingetPath()
         {
             if (WingetProgram != null) return WingetProgram;
             string alias = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft\\WindowsApps\\winget.exe");
