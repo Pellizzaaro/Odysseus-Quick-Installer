@@ -603,18 +603,19 @@ echo wait >> $d/start.sh
             if (saved.Length == 2 && Directory.Exists(saved[1]) && (saved[0] == "docker" || Installed(saved[1]))) return saved[0] + "|" + saved[1];
         }
         string found = Detect();
-        if (found == null)
+        while (found == null)
         {
-            var answer = Box.Show("No Odysseus installation was found.\n\nInstall it now, or show the app where your existing copy is.",
-                "Odysseus Tray", MessageBoxButtons.YesNoCancel, "Install Odysseus", "Choose folder", "Cancel");
+            var answer = Box.Show("Could not find Odysseus on this PC.\n\nInstall it now, or show the app where you keep it.",
+                "Odysseus Quick Installer", MessageBoxButtons.YesNoCancel, "Install Odysseus", "Choose folder", "Cancel");
+            if (answer == DialogResult.Cancel) return null;
             if (answer == DialogResult.No)
                 using (var pick = new FolderBrowserDialog())
                 {
-                    pick.Description = "Choose the odysseus folder";
-                    if (pick.ShowDialog() != DialogResult.OK) return null;
+                    pick.Description = "Choose the folder that holds Odysseus";
+                    if (pick.ShowDialog() != DialogResult.OK) continue;
                     if (Installed(pick.SelectedPath)) found = "native|" + pick.SelectedPath;
                     else if (File.Exists(Path.Combine(pick.SelectedPath, "docker-compose.yml"))) found = "docker|" + pick.SelectedPath;
-                    else Box.Show("That folder has no finished Odysseus installation.", "Odysseus Tray");
+                    else Box.Show("That folder does not hold a fully installed Odysseus.", "Odysseus Quick Installer");
                 }
             else if (answer == DialogResult.Yes)
             {
@@ -625,8 +626,8 @@ echo wait >> $d/start.sh
         if (found != null)
         {
             File.WriteAllText(config, found);
-            if (!duringSetup) Box.Show("Connected to your " + (found.StartsWith("docker") ? "Docker" : "native") + " installation:\n" + found.Split('|')[1] +
-                "\n\nThe tray icon is next to the clock, possibly under the ^ arrow.", "Odysseus Tray");
+            if (!duringSetup) Box.Show("Connected. This app now controls the Odysseus that " + (found.StartsWith("docker") ? "runs in Docker" : "runs directly on Windows") + " from:\n" + found.Split('|')[1] +
+                "\n\nFind the tray icon next to the clock; click the ^ arrow if it hides.", "Odysseus Quick Installer");
         }
         return found;
     }
@@ -1111,23 +1112,23 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         float k;
         using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
         var form = new Form { Text = "Uninstall", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
-            StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = new Font("Segoe UI", 10f), AutoScaleMode = AutoScaleMode.None };
+            StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10f), AutoScaleMode = AutoScaleMode.None };
         form.ClientSize = new Size((int)(500 * k), (int)(400 * k));
         Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
         {
             c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
             form.Controls.Add(c);
         };
-        put(new Label { Text = "What do you want to remove?", Font = new Font("Segoe UI", 15f, FontStyle.Bold) }, 24, 16, 460, 32);
-        var only = new RadioButton { Text = "Only the tray icon and widget (recommended)", Checked = true };
+        put(new Label { Text = "What should we remove?", Font = UiFont(15f, FontStyle.Bold) }, 24, 16, 460, 32);
+        var only = new RadioButton { Text = "Remove only the tray icon and widget (recommended)", Checked = true };
         put(only, 26, 62, 460, 26);
-        put(new Label { Text = "Odysseus keeps working. Your chats and models stay.", ForeColor = Dim }, 46, 90, 440, 22);
-        var everything = new RadioButton { Text = "Everything, including Odysseus", Enabled = folder != null };
+        put(new Label { Text = "Odysseus keeps working and keeps your chats and models.", ForeColor = Dim }, 46, 90, 440, 22);
+        var everything = new RadioButton { Text = "Remove everything, including Odysseus", Enabled = folder != null };
         put(everything, 26, 126, 460, 26);
-        put(new Label { Text = folder == null ? "No Odysseus folder was found." :
-            "Permanently deletes your chats, account, settings and the Ajax model, and this folder:\n" + folder +
-            "\nWith Docker, its containers, images and stored data go too.\nGit, Python, Docker and llama.cpp stay installed.", ForeColor = Dim }, 46, 154, 440, 100);
-        var agree = new CheckBox { Text = "I understand this cannot be undone", Enabled = false };
+        put(new Label { Text = folder == null ? "Could not find an Odysseus folder." :
+            "Deletes your chats, account, settings, the Ajax model and this folder for good:\n" + folder +
+            "\nIf you use Docker, it also deletes containers, images and stored data.\nKeeps Git, Python, Docker and llama.cpp installed.", ForeColor = Dim }, 46, 154, 440, 100);
+        var agree = new CheckBox { Text = "I understand I cannot undo this", Enabled = false };
         put(agree, 46, 262, 440, 26);
         var go = new RoundButton { Text = "Uninstall", DialogResult = DialogResult.OK, BackColor = Accent, ForeColor = Back };
         var cancel = new RoundButton { Text = "Cancel", DialogResult = DialogResult.Cancel, BackColor = Hover };
@@ -1148,7 +1149,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         Run("docker", "info", null, null, 30000, out ready);
         if (wasDocker && ready != 0)
         {
-            Box.Show("Docker is not running. Start Docker Desktop, then run the uninstaller again. Nothing of Odysseus was deleted.", "Uninstall");
+            Box.Show("Docker is not running. Start Docker Desktop, then run the uninstaller again. Nothing from Odysseus got deleted.", "Uninstall");
             return false;
         }
         foreach (string line in Docker(FindArgs, null, 20000).Split('\n'))
@@ -1160,7 +1161,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         {
             int code;
             Run("docker", "compose down --volumes --rmi all", repo, null, 600000, out code);
-            if (code != 0) { Box.Show("Docker could not remove Odysseus. Start Docker Desktop and run the uninstaller again. Nothing else was deleted.", "Uninstall"); return false; }
+            if (code != 0) { Box.Show("Docker could not remove Odysseus. Start Docker Desktop and run the uninstaller again. Nothing else got deleted.", "Uninstall"); return false; }
         }
         string prefix = Path.GetFullPath(repo).TrimEnd('\\') + "\\";
         using (var search = new ManagementObjectSearcher("SELECT ProcessId, Name, CommandLine, ExecutablePath FROM Win32_Process"))
@@ -1308,21 +1309,23 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         string installed = null;
         using (var key = Registry.CurrentUser.OpenSubKey(UninstallKey)) if (key != null) installed = key.GetValue("DisplayVersion") as string;
         bool newer = installed != Version;
-        put(new Label { Text = !setup ? "Settings" : newer ? "Update Odysseus Tray" : "Reinstall or change settings", Font = new Font("Segoe UI", 16f, FontStyle.Bold) }, 24, 16, 420, 34);
-        put(new Label { Text = !setup ? "Choose how the tray app behaves, then press Save." : newer ? "Check your settings, then press Update." : "You already have this version. Reinstalling repairs it.", ForeColor = Dim }, 24, 56, 420, 24);
-        string[] names = { "Open when Windows starts", "Show the panel on the desktop", "Use the small panel", "Keep the panel above other windows",
-            "Shortcut on the desktop", "Shortcut in the Start menu" };
+        System.Version had;
+        bool older = newer && System.Version.TryParse(installed ?? "", out had) && had > new System.Version(Version);
+        put(new Label { Text = !setup ? "Settings" : older ? "Install an older version" : newer ? "Update Odysseus Quick Installer" : "Reinstall or change settings", Font = UiFont(16f, FontStyle.Bold) }, 24, 16, 420, 34);
+        put(new Label { Text = !setup ? "Choose how the app should behave, then press Save." : older ? "You have " + installed + ". This setup holds " + Version + "." : newer ? "Check your settings, then press Update." : "You already have this version. Reinstalling repairs it.", ForeColor = Dim }, 24, 56, 420, 24);
+        string[] names = { "Open when Windows starts", "Show the panel on the desktop", "Shrink the panel", "Keep the panel above other windows",
+            "Put a shortcut on the desktop", "List it in the Start menu" };
         bool[] on = { StartsWithWindows(), Setting(values, "widget", 1) == 1, Setting(values, "compact", 0) == 1, Setting(values, "top", 0) == 1,
-            File.Exists(LinkPath(Environment.SpecialFolder.DesktopDirectory, "Odysseus Tray")), File.Exists(LinkPath(Environment.SpecialFolder.Programs, "Odysseus Tray")) };
+            HasShortcut(Environment.SpecialFolder.DesktopDirectory), HasShortcut(Environment.SpecialFolder.Programs) };
         boxes = new CheckBox[names.Length];
         for (int i = 0; i < names.Length; i++)
         {
             boxes[i] = new CheckBox { Text = names[i], Checked = on[i] };
             put(boxes[i], 26, 94 + i * 32, 420, 28);
         }
-        put(new Label { Text = "Version " + Version, ForeColor = Dim, Font = new Font("Segoe UI", 8.5f) }, 25, 290, 200, 20);
+        put(new Label { Text = "Version " + Version, ForeColor = Dim, Font = UiFont(8.5f) }, 25, 290, 200, 20);
         var remove = new RoundButton { Text = "Uninstall...", DialogResult = DialogResult.Abort, BackColor = Hover };
-        var go = new RoundButton { Text = !setup ? "Save" : newer ? "Update" : "Reinstall", DialogResult = DialogResult.OK, BackColor = Accent, ForeColor = Back };
+        var go = new RoundButton { Text = !setup ? "Save" : older ? "Go back" : newer ? "Update" : "Reinstall", DialogResult = DialogResult.OK, BackColor = Accent, ForeColor = Back };
         var cancel = new RoundButton { Text = "Cancel", DialogResult = DialogResult.Cancel, BackColor = Hover };
         put(remove, 24, 320, 110, 34);
         put(go, 232, 320, 104, 34);
@@ -1617,6 +1620,16 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
     {
         string user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         string config = Path.Combine(appDir, "install.txt");
+        bool only;
+        using (var one = new Mutex(true, "OdysseusTrayUninstall", out only))
+        {
+            if (!only) { Box.Show("The uninstaller already runs.", "Odysseus Quick Installer"); return; }
+            RemoveAll(target, user, config);
+        }
+    }
+
+    static void RemoveAll(string target, string user, string config)
+    {
         repo = Path.Combine(user, "odysseus");
         bool wasDocker = false;
         if (File.Exists(config))
@@ -1679,13 +1692,20 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
     {
         SetProcessDPIAware();
         Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false); // sharp GDI text, not GDI+
         appDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "OdysseusTray");
         Directory.CreateDirectory(appDir);
+        Application.ThreadException += delegate(object o, ThreadExceptionEventArgs e)
+        {
+            try { File.AppendAllText(Path.Combine(appDir, "error.log"), e.Exception + "\r\n"); } catch { }
+            Box.Show("That did not work: " + e.Exception.Message, "Odysseus Quick Installer");
+        };
         try { Start(args); }
         catch (Exception ex)
         {
             File.WriteAllText(Path.Combine(appDir, "error.log"), ex.ToString());
-            Box.Show(ex.Message + "\n\nDetails: " + Path.Combine(appDir, "error.log"), "Odysseus Tray could not start");
+            Box.Show(ex.Message + "\n\nDetails: " + Path.Combine(appDir, "error.log"), "Odysseus Quick Installer could not start");
+            Environment.Exit(1);
         }
     }
 
@@ -1795,10 +1815,16 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             setup.Show(); setup.Activate();
         };
 
+        Action openPage = delegate
+        {
+            if (PortOpen()) Process.Start(Url);
+            else tell("Odysseus does not answer yet. Wait a moment, or right-click and choose Start server.", false);
+        };
         var status = add("Model stopped", null);
         status.Enabled = false;
+        status.Font = new Font("Segoe UI", 10f); // has the status dot
         menu.Items.Add(new ToolStripSeparator());
-        add("Open Odysseus", delegate { Process.Start(Url); });
+        add("Open Odysseus", delegate { openPage(); });
         var serverItem = add("Start server", delegate
         {
             bool running = PortOpen() || (server != null && !server.HasExited);
@@ -1897,7 +1923,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             widget.Location = at;
             widget.Data = latest;
             widget.ContextMenuStrip = menu;
-            widget.DoubleClick += delegate { Process.Start(Url); };
+            widget.DoubleClick += delegate { openPage(); };
             var shown = widget;
             widget.MouseUp += delegate { settings["x"] = shown.Left; settings["y"] = shown.Top; save(); };
             widget.Show();
@@ -1907,7 +1933,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         {
             settings["widget"] = 1 - Setting(settings, "widget", 1); save(); showWidget();
         });
-        var compactItem = add("Small widget", delegate
+        var compactItem = add("Shrink widget", delegate
         {
             settings["compact"] = 1 - Setting(settings, "compact", 0); save(); showWidget();
         });
@@ -1917,12 +1943,16 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         });
         var startupItem = add("Start with Windows", delegate { SetStartsWithWindows(!StartsWithWindows()); });
         menu.Items.Add(new ToolStripSeparator());
-        add("Settings...", delegate
+        Form openSettings = null;
+        add("Change settings...", delegate
         {
+            if (openSettings != null) { openSettings.Activate(); return; }
             CheckBox[] boxes;
             using (var form = SettingsForm(false, settings, out boxes))
             {
+                openSettings = form;
                 var answer = form.ShowDialog();
+                openSettings = null;
                 if (answer == DialogResult.Abort) { Process.Start(target, "--uninstall"); return; }
                 if (answer != DialogResult.OK) return;
                 ApplySettings(target, boxes, settings); save(); showWidget();
@@ -1954,7 +1984,12 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
             });
         });
         menu.Items.Add(new ToolStripSeparator());
-        add("Find Odysseus again next time", delegate { File.Delete(Path.Combine(dir, "install.txt")); Application.Exit(); });
+        add("Find Odysseus again next time", delegate
+        {
+            if (Box.Show("This closes the app and any model or server it started. Open it again to pick your Odysseus.", "Odysseus Quick Installer",
+                    MessageBoxButtons.YesNo, "Close app", "Cancel") != DialogResult.Yes) return;
+            File.Delete(Path.Combine(dir, "install.txt")); Application.Exit();
+        });
         menu.Items.Add(new ToolStripSeparator());
         Form donate = null;
         var donateItem = add("Donate", delegate
@@ -1984,7 +2019,7 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         menu.Opened += delegate { int round = 2; DwmSetWindowAttribute(menu.Handle, 33, ref round, 4); };
 
         icon.ContextMenuStrip = menu;
-        icon.DoubleClick += delegate { Process.Start(Url); };
+        icon.DoubleClick += delegate { openPage(); };
         icon.ShowBalloonTip(3000, "Odysseus", "Starting.", ToolTipIcon.Info);
         background(startServer);
 
