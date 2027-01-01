@@ -13,7 +13,7 @@ An installer that makes Odysseus, the self-hosted AI workspace, easier to set up
 | Widget | Shows GPU, memory, CPU, temperature and reply speed; collapses when you want |
 | Model window | Downloads Ajax 9B (GGUF) from Hugging Face and adds it to Odysseus, without Cookbook |
 | Log window | Shows what the server and model report |
-| Uninstaller | Removes the tray only, or the tray and Odysseus |
+| Uninstaller | Removes everything in one run, or only the tray and widget |
 
 <img src="assets/installer.png" alt="Installer window listing what gets installed" width="600">
 
@@ -96,8 +96,8 @@ Setup saves the token in the `.env` file of your Odysseus folder. Do not share i
 
 Right-click the tray icon, choose **Change settings...**, then press **Uninstall...**. Windows **Installed apps** and the setup file lead to the same button. You get two choices:
 
-- **Only the tray icon and widget** (default): Odysseus, chats and models stay.
-- **Everything**: also deletes the Odysseus folder, your chats and account, the Ajax model and, for Docker installs, its containers, images and volumes. This cannot be undone. Git, Python, Docker and llama.cpp stay.
+- **Remove everything** (selected when it opens): deletes Odysseus, the tray icon, the widget, your chats and account, the Ajax model and, for Docker installs, its containers, images and volumes. You tick a box to confirm, because this cannot be undone. Git, Python, Docker and llama.cpp stay.
+- **Keep Odysseus**: removes only the tray icon and widget.
 
 ## Run it with Docker
 

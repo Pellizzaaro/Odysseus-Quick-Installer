@@ -1112,45 +1112,129 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         float k;
         using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
         var form = new Form { Text = "Uninstall", FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
-            StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10f), AutoScaleMode = AutoScaleMode.None };
-        form.ClientSize = new Size((int)(500 * k), (int)(400 * k));
+            StartPosition = FormStartPosition.CenterScreen, BackColor = Back, ForeColor = Fore, Font = UiFont(10.5f), AutoScaleMode = AutoScaleMode.None };
+        form.ClientSize = new Size((int)(500 * k), (int)(422 * k));
         Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
         {
             c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
             form.Controls.Add(c);
         };
-        put(new Label { Text = "What should we remove?", Font = UiFont(15f, FontStyle.Bold) }, 24, 16, 460, 32);
-        var only = new RadioButton { Text = "Remove only the tray icon and widget (recommended)", Checked = true };
-        put(only, 26, 62, 460, 26);
-        put(new Label { Text = "Odysseus keeps working and keeps your chats and models.", ForeColor = Dim }, 46, 90, 440, 22);
-        var everything = new RadioButton { Text = "Remove everything, including Odysseus", Enabled = folder != null };
-        put(everything, 26, 126, 460, 26);
-        put(new Label { Text = folder == null ? "Could not find an Odysseus folder." :
-            "Deletes your chats, account, settings, the Ajax model and this folder for good:\n" + folder +
-            "\nIf you use Docker, it also deletes containers, images and stored data.\nKeeps Git, Python, Docker and llama.cpp installed.", ForeColor = Dim }, 46, 154, 440, 100);
-        var agree = new CheckBox { Text = "I understand I cannot undo this", Enabled = false };
-        put(agree, 46, 262, 440, 26);
+        put(new SmoothLabel { Text = "What should we remove?", Font = UiFont(18f, FontStyle.Bold), UseCompatibleTextRendering = true }, 24, 16, 460, 42);
+        // One uninstall takes everything; keeping Odysseus is the other choice.
+        bool found = folder != null;
+        var everything = new DarkRadio { Text = "Remove everything", Checked = found, Enabled = found, Font = UiFont(11.5f, FontStyle.Bold) };
+        put(everything, 26, 74, 460, 26);
+        put(new Label { Text = !found ? "Could not find an Odysseus folder." :
+            "Deletes Odysseus, the tray icon, the widget, your chats, account, settings, the Ajax model and this folder for good:\n" + folder +
+            "\nIf you use Docker, it also deletes containers, images and stored data.\nKeeps Git, Python, Docker and llama.cpp installed.", ForeColor = Dim }, 46, 102, 440, 130);
+        var agree = new DarkCheck { Text = "I understand I cannot undo this", Enabled = found };
+        put(agree, 46, 238, 440, 26);
+        var only = new DarkRadio { Text = "Keep Odysseus", Checked = !found, Font = UiFont(11.5f, FontStyle.Bold) };
+        put(only, 26, 286, 460, 26);
+        put(new Label { Text = "Removes only the tray icon and widget. Your chats and models stay.", ForeColor = Dim }, 46, 314, 440, 22);
         var go = new RoundButton { Text = "Uninstall", DialogResult = DialogResult.OK, BackColor = Accent, ForeColor = Back };
         var cancel = new RoundButton { Text = "Cancel", DialogResult = DialogResult.Cancel, BackColor = Hover };
-        put(go, 262, 344, 110, 34);
-        put(cancel, 382, 344, 94, 34);
+        put(go, 262, 366, 110, 34);
+        put(cancel, 382, 366, 94, 34);
         form.CancelButton = cancel;
+        go.Enabled = !found; // "everything" waits for the tick
         everything.CheckedChanged += delegate { agree.Enabled = everything.Checked; agree.Checked = false; go.Enabled = !everything.Checked; };
         agree.CheckedChanged += delegate { go.Enabled = !everything.Checked || agree.Checked; };
         all = everything; sure = agree;
         return form;
     }
 
-    // Returns false when nothing may be deleted.
-    static bool RemoveOdysseus(bool wasDocker, List<string> left)
+    // A bar that keeps moving, for work with no known length.
+    class BusyBar : Control
+    {
+        readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer { Interval = 30 };
+        int at;
+        public BusyBar()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            timer.Tick += delegate { at = (at + 12) % 1300; Invalidate(); };
+            timer.Start();
+        }
+        protected override void Dispose(bool all) { timer.Dispose(); base.Dispose(all); }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.Clear(Parent == null ? Back : Parent.BackColor);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var path = Round(new RectangleF(0, 0, Width - 1, Height - 1), (Height - 1) / 2f))
+            {
+                using (var track = new SolidBrush(Hover)) g.FillPath(track, path);
+                g.SetClip(path);
+                using (var moving = new SolidBrush(Accent)) g.FillRectangle(moving, Width * (at - 300) / 1000f, 0, Width * 0.3f, Height);
+            }
+        }
+    }
+
+    public class RemovalWindow : Form
+    {
+        public bool Succeeded { get; private set; }
+        bool running = true;
+
+        public RemovalWindow(Func<Action<string>, string> work, Point place)
+        {
+            float k;
+            using (var g = Graphics.FromHwnd(IntPtr.Zero)) k = g.DpiX / 96f;
+            Text = "Uninstall"; FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = true;
+            StartPosition = FormStartPosition.Manual; Location = place;
+            BackColor = Back; ForeColor = Fore; Font = UiFont(10.5f); AutoScaleMode = AutoScaleMode.None;
+            ClientSize = new Size((int)(500 * k), (int)(422 * k));
+            Action<Control, int, int, int, int> put = delegate(Control c, int x, int y, int w, int h)
+            {
+                c.SetBounds((int)(x * k), (int)(y * k), (int)(w * k), (int)(h * k));
+                Controls.Add(c);
+            };
+            var title = new SmoothLabel { Text = "Uninstalling", Font = UiFont(18f, FontStyle.Bold), UseCompatibleTextRendering = true };
+            put(title, 24, 112, 452, 42);
+            var bar = new BusyBar();
+            put(bar, 27, 170, 446, 10);
+            var now = new Label { Text = "Starting" };
+            put(now, 24, 196, 452, 24);
+            var keep = new Label { Text = "Keep this window open.", ForeColor = Dim, Font = UiFont(9.5f) };
+            put(keep, 24, 224, 452, 22);
+            var close = new RoundButton { Text = "Close", BackColor = Accent, ForeColor = Back, Visible = false };
+            put(close, 366, 366, 110, 34);
+            close.Click += delegate { Close(); };
+            FormClosing += delegate(object o, FormClosingEventArgs e) { if (running && e.CloseReason == CloseReason.UserClosing) e.Cancel = true; };
+            Shown += delegate
+            {
+                int dark = 1; DwmSetWindowAttribute(Handle, 20, ref dark, 4);
+                var worker = new Thread(delegate()
+                {
+                    string result; bool good = true;
+                    try { result = work(delegate(string step) { BeginInvoke((Action)delegate { now.Text = step; }); }); }
+                    catch (Exception ex) { result = ex.Message; good = false; }
+                    BeginInvoke((Action)delegate
+                    {
+                        running = false; Succeeded = good;
+                        title.Text = good ? "Uninstall finished" : "Uninstall stopped";
+                        title.Top = (int)(24 * k);
+                        bar.Visible = false; keep.Visible = false;
+                        now.SetBounds((int)(24 * k), (int)(84 * k), (int)(452 * k), (int)(264 * k));
+                        now.Text = result;
+                        close.Visible = true; AcceptButton = close; close.Focus();
+                    });
+                });
+                worker.SetApartmentState(ApartmentState.STA); // shortcuts need it
+                worker.Start();
+            };
+        }
+    }
+
+    // Throws when nothing may be deleted.
+    static void RemoveOdysseus(bool wasDocker, List<string> left, Action<string> say)
     {
         bool usesDocker = false;
         int ready;
+        say("Checking Docker");
         Run("docker", "info", null, null, 30000, out ready);
         if (wasDocker && ready != 0)
         {
-            Box.Show("Docker is not running. Start Docker Desktop, then run the uninstaller again. Nothing from Odysseus got deleted.", "Uninstall");
-            return false;
+            throw new InvalidOperationException("Docker is not running. Start Docker Desktop, then run the uninstaller again. Nothing from Odysseus got deleted.");
         }
         foreach (string line in Docker(FindArgs, null, 20000).Split('\n'))
         {
@@ -1160,9 +1244,11 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         if (usesDocker)
         {
             int code;
+            say("Removing Odysseus from Docker; this takes a few minutes");
             Run("docker", "compose down --volumes --rmi all", repo, null, 600000, out code);
-            if (code != 0) { Box.Show("Docker could not remove Odysseus. Start Docker Desktop and run the uninstaller again. Nothing else got deleted.", "Uninstall"); return false; }
+            if (code != 0) throw new InvalidOperationException("Docker could not remove Odysseus. Start Docker Desktop and run the uninstaller again. Nothing else got deleted.");
         }
+        say("Stopping Odysseus");
         string prefix = Path.GetFullPath(repo).TrimEnd('\\') + "\\";
         using (var search = new ManagementObjectSearcher("SELECT ProcessId, Name, CommandLine, ExecutablePath FROM Win32_Process"))
             foreach (ManagementObject o in search.Get())
@@ -1174,14 +1260,55 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
                 try { var p = Process.GetProcessById(Convert.ToInt32(o["ProcessId"])); p.Kill(); p.WaitForExit(5000); } catch { }
             }
         Thread.Sleep(1500);
+        say("Deleting the Odysseus folder");
         RemoveFolder(repo, left);
+        say("Deleting the Ajax model");
         foreach (string d in AjaxFolders()) RemoveFolder(d, left);
         RemoveFolder(Path.Combine(Path.GetTempPath(), "odysseus-tmux"), left);
         try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "Start Odysseus.cmd")); } catch { }
-        return true;
+    }
+
+    // A small semibold heading above a group.
+    static Label Section(string text)
+    {
+        return new SmoothLabel { Text = text, Font = UiFont(11.5f, FontStyle.Bold), UseCompatibleTextRendering = true, UseMnemonic = false };
     }
 
     // ---------- rounded buttons and message boxes ----------
+    // Round and square options that stay readable when greyed out; Windows draws those near black.
+    class DarkRadio : RadioButton
+    {
+        public DarkRadio() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true); }
+        protected override void OnPaint(PaintEventArgs e) { PaintOption(e.Graphics, this, true, Checked, Focused && ShowFocusCues); }
+    }
+
+    class DarkCheck : CheckBox
+    {
+        public DarkCheck() { SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true); }
+        protected override void OnPaint(PaintEventArgs e) { PaintOption(e.Graphics, this, false, Checked, Focused && ShowFocusCues); }
+    }
+
+    static void PaintOption(Graphics g, ButtonBase c, bool round, bool chosen, bool focused)
+    {
+        g.Clear(c.Parent == null ? Back : c.Parent.BackColor);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        float k = g.DpiX / 96f, size = 14 * k;
+        var box = new RectangleF(1, (c.Height - size) / 2, size, size);
+        Color mark = c.Enabled ? Accent : Dim;
+        using (var path = Round(box, round ? size / 2 : 3 * k))
+        {
+            using (var fill = new SolidBrush(chosen && !round ? mark : Hover)) g.FillPath(fill, path);
+            using (var edge = new Pen(focused ? Fore : chosen ? mark : Dim, 1.3f * k)) g.DrawPath(edge, path);
+        }
+        if (chosen && round)
+            using (var dot = new SolidBrush(mark)) g.FillEllipse(dot, box.X + 3.5f * k, box.Y + 3.5f * k, size - 7 * k, size - 7 * k);
+        if (chosen && !round)
+            using (var tick = new Pen(Back, 2 * k))
+                g.DrawLines(tick, new PointF[] { new PointF(box.X + 3 * k, box.Y + 7 * k), new PointF(box.X + 6 * k, box.Y + 10 * k), new PointF(box.X + 11 * k, box.Y + 4 * k) });
+        int left = (int)(size + 8 * k);
+        DrawText(g, c.Text, c.Font, c.Enabled ? Fore : Dim, new Rectangle(left, 0, c.Width - left, c.Height), ContentAlignment.MiddleLeft);
+    }
+
     class RoundButton : Button
     {
         bool over;
@@ -1638,14 +1765,34 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         }
         bool everything;
         RadioButton all; CheckBox sure;
+        Point place;
         using (var form = RemoveForm(LooksLikeOdysseus(repo) ? repo : null, out all, out sure))
         {
             if (form.ShowDialog() != DialogResult.OK) return;
             everything = all.Checked && sure.Checked;
+            place = form.Location;
         }
+        Func<Action<string>, string> work = delegate(Action<string> say) { return Remove(target, user, everything, wasDocker, say); };
+        using (var window = new RemovalWindow(work, place))
+        {
+            window.ShowDialog();
+            if (!window.Succeeded) return;
+        }
+
+        // A running program cannot delete itself, so a hidden command does it after exit.
+        var clean = new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 4 >nul & rmdir /s /q \"" + appDir + "\"");
+        clean.UseShellExecute = false; clean.CreateNoWindow = true;
+        clean.WorkingDirectory = Path.GetTempPath();
+        Process.Start(clean);
+    }
+
+    // Does the removing. Returns what to tell the person at the end; throws if it had to stop.
+    static string Remove(string target, string user, bool everything, bool wasDocker, Action<string> say)
+    {
+        say("Closing the app");
         CloseOthers();
         var left = new List<string>();
-        if (everything && !RemoveOdysseus(wasDocker, left)) return;
+        if (everything) RemoveOdysseus(wasDocker, left, say);
 
         // Saved model settings inside Docker can contain tokens.
         if (wasDocker && !everything)
@@ -1660,10 +1807,12 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         }
         catch { left.Add(Path.Combine(repo, "data\\tray-model")); }
 
+        say("Removing the app's files");
         // Only files this app created are deleted from the Odysseus folder.
         foreach (string name in new string[] { "launch-tray.ps1", "tray.log", "tray-model.log", "tray-model.txt", "tray-settings.txt", "tray-nobrowser" })
             try { if (File.Exists(Path.Combine(repo, name))) File.Delete(Path.Combine(repo, name)); } catch { left.Add(Path.Combine(repo, name)); }
 
+        say("Removing shortcuts");
         try
         {
             RemoveOldShortcut(target, Path.Combine(user, "odysseus\\Odysseus.exe"));
@@ -1676,14 +1825,8 @@ print('REGISTERED' if _auto_register_llm_endpoint(req, remote) else 'FAILED')
         using (var run = Registry.CurrentUser.OpenSubKey(RunKey, true)) if (run != null) run.DeleteValue("OdysseusTray", false);
         Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false);
 
-        Box.Show((everything ? "Removed Odysseus and the tray app." : "Removed the tray app and widget. Kept Odysseus.") + (left.Count > 0 ? "\n\nDelete these by hand:\n" + string.Join("\n", left.ToArray()) : ""),
-            "Odysseus Quick Installer");
-
-        // A running program cannot delete itself, so a hidden command does it after exit.
-        var clean = new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 4 >nul & rmdir /s /q \"" + appDir + "\"");
-        clean.UseShellExecute = false; clean.CreateNoWindow = true;
-        clean.WorkingDirectory = Path.GetTempPath();
-        Process.Start(clean);
+        return (everything ? "Removed Odysseus and the tray app." : "Removed the tray app and widget. Kept Odysseus.") +
+            (left.Count > 0 ? "\n\nDelete these by hand:\n" + string.Join("\n", left.ToArray()) : "");
     }
 
     [STAThread]
